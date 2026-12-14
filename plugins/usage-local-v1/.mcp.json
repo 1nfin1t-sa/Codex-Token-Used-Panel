@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "usage-local-v1": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "--no-warnings",
+        "./scripts/server.js"
+      ],
+      "cwd": ".",
+      "env_vars": [
+        "CODEX_HOME",
+        "LOCALAPPDATA"
+      ]
+    }
+  }
+}

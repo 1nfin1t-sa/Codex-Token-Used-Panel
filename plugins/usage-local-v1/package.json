@@ -1,0 +1,12 @@
+{
+  "name": "usage-local-v1",
+  "version": "3.2.0",
+  "private": true,
+  "description": "Local token usage panel",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "type": "commonjs",
+  "main": "scripts/server.js"
+}
