@@ -5,9 +5,11 @@
 
 <p align="center"><a href="docs/platform-support.md"><img src="docs/images/overview.svg" alt="MIT · Node.js 24+ · Windows · macOS (S7 disabled) · Local only"></a></p>
 
-[![深色模式，合成資料顯示快取率與最近合格請求](docs/images/dashboard-dark.png)](docs/images/dashboard-dark.png)
+[![模擬 Codex 工作區，左側修改書目搜尋程式碼，右側開啟窄版 Local Token Usage 面板](docs/images/workspace.png)](docs/images/workspace.png)
 
-**所有預覽均為合成資料。** 使用實際面板程式碼在隔離瀏覽器渲染，非 Codex 原生宿主截圖。這是獨立的社群工具，由社群維護，與 OpenAI 無官方從屬或認證關係。
+在 Codex 右側分頁列選擇 **＋ → Local Token Usage**，就能一邊寫程式，一邊查看目前專案的用量。
+
+*工作區為模擬畫面，專案與對話皆為虛構。右側面板使用正式外掛與合成資料渲染。此社群外掛與 OpenAI 無官方從屬或認證關係。*
 
 ## 能看出什麼
 
@@ -18,7 +20,9 @@
 - **直接在 Codex 使用**。安裝後開啟面板不需要輸入提示詞、執行終端機指令、輸入 localhost 網址或另啟背景服務。可跟隨 Codex 主題，或指定亮色與深色。
 
 <details>
-<summary>檢視淺色模式、篩選與展開的回合</summary>
+<summary>檢視寬版深色與淺色面板、篩選和回合詳情</summary>
+
+[![深色模式，合成資料顯示快取率與最近合格請求](docs/images/dashboard-dark.png)](docs/images/dashboard-dark.png)
 
 [![淺色介面的篩選平均值](docs/images/dashboard-light.png)](docs/images/dashboard-light.png)
 
@@ -86,7 +90,7 @@ codex plugin add usage-local-v1@local-usage-v1
 | Output | 包含推理輸出。非推理輸出 = 輸出 − 推理，可能含工具參數。 |
 | Total | 預期為輸入 + 輸出。保留原始總量，若加總不符會警示。 |
 
-兩個子集合都只計一次。深色預覽中的合成範例為 258,660 輸入加 14,664 輸出，共 273,324。工具只能反映本機可取得的紀錄，無法據此判斷帳單或剩餘訂閱額度。[計算與去重方式](docs/token-accounting.md)
+兩個子集合都只計一次。上方 API Playground 範例有 86,220 個輸入 Token 和 4,888 個輸出 Token，合計 91,108 個 Token。工具只能反映本機可取得的紀錄，無法據此判斷帳單或剩餘訂閱額度。[計算與去重方式](docs/token-accounting.md)
 
 ## 生成速度
 

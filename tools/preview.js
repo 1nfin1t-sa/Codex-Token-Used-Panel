@@ -15,7 +15,7 @@ const previewDay = Date.parse('2026-12-31T12:00:00Z');
 const fixed = new Date(previewDay + 600000);
 const daysAgo = n => new Date(previewDay - n * 86400000).toISOString().slice(0, 10);
 
-async function render() {
+async function render(workspace) {
   const box = sandbox();
   const db = openIndex(':memory:');
   const feed = indexer(db, box.home);
@@ -44,19 +44,30 @@ async function render() {
       return v;
     });
     const size = (width, height) => page.setViewportSize({ width, height });
-    await size(880, 620);
-    await page.setContent('<style>body{margin:0}iframe{border:0;width:100%;height:100%;display:block}</style><iframe></iframe>');
-    await page.evaluate(panel => {
+    const hostContext = { theme: 'dark' };
+    if (workspace) {
+      await size(1280, 800);
+      await page.setContent(fs.readFileSync(path.join(__dirname, 'workspace.html'), 'utf8'));
+      hostContext.styles = { variables: {
+        '--color-background-primary': '#181818', '--color-text-primary': '#f5f5f5',
+        '--color-text-secondary': '#aaa', '--color-border-tertiary': '#323232',
+        '--font-text-sm-size': '14px', '--font-weight-medium': '600', '--border-radius-md': '8px'
+      } };
+    } else {
+      await size(880, 620);
+      await page.setContent('<style>body{margin:0}iframe{border:0;width:100%;height:100%;display:block}</style><iframe></iframe>');
+    }
+    await page.evaluate(({ panel, hostContext }) => {
       const frame = document.querySelector('iframe');
       window.addEventListener('message', async e => {
         if (e.source !== frame.contentWindow || !e.data.id) return;
         const { id, method, params } = e.data;
-        const result = method === 'ui/initialize' ? { hostContext: { theme: 'dark' } }
+        const result = method === 'ui/initialize' ? { hostContext }
           : { content: [], _meta: { view: await window.localView(params.arguments) } };
         frame.contentWindow.postMessage({ jsonrpc: '2.0', id, result }, '*');
       });
       frame.srcdoc = panel;
-    }, html());
+    }, { panel: html(), hostContext });
     const frame = page.frameLocator('iframe');
     const el = selector => frame.locator(selector);
     const select = async (key, value) => {
@@ -114,6 +125,27 @@ async function render() {
     await el('#summary .split').waitFor();
     await select('range', 'week');
     await waitForText('#coverage', '30 of 30');
+    if (workspace) {
+      await select('project', { label: 'API Playground' });
+      await waitForText('#coverage', '10 of 10');
+      await blur();
+      await page.mouse.move(1, 1);
+      await verify();
+      await waitForText('#last', daysAgo(0));
+      const panel = await page.locator('iframe').boundingBox();
+      const last = await el('#last').boundingBox();
+      assert.ok(panel.width >= 360 && panel.width <= 380 && last.y + last.height <= 800);
+      const fits = await page.evaluate(() => {
+        const elements = [document.documentElement, ...document.querySelectorAll('.line, .tabs, .session')];
+        return elements.every(e => e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.clientHeight);
+      });
+      assert.ok(fits);
+      await page.screenshot({ path: path.join(out, 'workspace.png'), animations: 'disabled' });
+      console.log('workspace', panel.width, await el('#total').textContent(), await el('#speedValue').textContent());
+      assert.deepEqual(errors, []);
+      assert.deepEqual(network, []);
+      return;
+    }
     await shot('dashboard-dark');
     await select('speedMode', 'ten');
     await verify();
@@ -161,4 +193,8 @@ async function render() {
     box.close();
   }
 }
-render().catch(e => { console.error(e); process.exitCode = 1; });
+async function main() {
+  await render(true);
+  if (!process.argv.includes('--workspace-only')) await render(false);
+}
+main().catch(e => { console.error(e); process.exitCode = 1; });

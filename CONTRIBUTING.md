@@ -13,6 +13,8 @@ The tests create their own temporary homes, logs and indexes. They start a real 
 
 [The fixture](tests/synthetic/fixture.js) generates three example projects with a fixed UTC calendar. The optional [renderer](tools/preview.js) loads the MCP resource in an offline frame, runs the real query and exercises filters, history, themes, calculated rates and narrow widths. The parent emulates the host and supplies a synthetic check time.
 
+The [example workspace](tools/workspace.html) is a static 16:10 desktop mockup. Its fictional coding session sits beside the real plugin in a 369 px iframe. Run `node --no-warnings tools/preview.js --workspace-only` to rebuild just the README cover. Keep the project label in the mockup consistent with the selected synthetic project.
+
 To regenerate PNGs, use a disposable development checkout with [Playwright](https://playwright.dev/) and Chromium available. These optional developer dependencies are outside the plugin and release archive. One way to prepare that checkout is shown below.
 
 ```sh

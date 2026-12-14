@@ -5,9 +5,11 @@
 
 <p align="center"><a href="docs/platform-support.md"><img src="docs/images/overview.svg" alt="MIT · Node.js 24+ · Windows · macOS (S7 disabled) · Local only"></a></p>
 
-[![Dark dashboard with synthetic input, cache hits and latest eligible speed](docs/images/dashboard-dark.png)](docs/images/dashboard-dark.png)
+[![Simulated Codex workspace with a book search code diff on the left and Local Token Usage in a narrow tab on the right](docs/images/workspace.png)](docs/images/workspace.png)
 
-**Dashboard previews use synthetic data.** They show the shipped panel rendered in an isolated browser. Native host styling may vary. This independent community plugin is unaffiliated with OpenAI.
+Choose **＋ → Local Token Usage** in the right tab bar to see project usage alongside your code.
+
+*The Codex workspace, project and conversation are simulated. The right panel runs the real plugin with synthetic data. This independent community plugin is unaffiliated with OpenAI.*
 
 ## Why use it?
 
@@ -18,7 +20,9 @@ A single turn can trigger several model requests. See how much input came from c
 - **Stay in your workflow.** No prompt, terminal command, localhost URL or separate background service is needed to view the installed panel. Follow Codex or select Light or Dark.
 
 <details>
-<summary>See light mode, filters and an expanded turn</summary>
+<summary>See wide dark and light panels, filters and an expanded turn</summary>
+
+[![Dark dashboard with synthetic input, cache hits and latest eligible speed](docs/images/dashboard-dark.png)](docs/images/dashboard-dark.png)
 
 [![Light mode with filtered average](docs/images/dashboard-light.png)](docs/images/dashboard-light.png)
 
@@ -86,7 +90,7 @@ codex plugin add usage-local-v1@local-usage-v1
 | Output | Reasoning + non-reasoning. The latter can include tool parameters. |
 | Total | Expected input + output. The recorded total is preserved and inconsistencies are flagged. |
 
-Count each subset once. In the synthetic dark preview, 258,660 input plus 14,664 output gives 273,324 total. Local data can be incomplete. It cannot tell you your bill or remaining plan quota. [Accounting and deduplication](docs/token-accounting.md)
+Count each subset once. In the API Playground example above, 86,220 input tokens plus 4,888 output tokens give 91,108 total. Local data can be incomplete. It cannot tell you your bill or remaining plan quota. [Accounting and deduplication](docs/token-accounting.md)
 
 ## Generation speed
 
