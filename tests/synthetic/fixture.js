@@ -123,11 +123,11 @@ function segmented(kind = 'custom_tool_call') {
   return { rows, facts, logs };
 }
 
-function demo(home) {
+function demo(home, endDay = base) {
   const projects = ['Example Project', 'API Playground', 'Documentation'];
   for (const [p, project] of projects.entries()) {
     const id = 'example-project-' + p;
-    const data = [header(id, project)];
+    const data = [header(id, project, endDay - 10 * 86400000)];
     for (let i = 0; i < 6; i++) {
       const r = 6 * p + i;
       const counts = [
@@ -135,7 +135,7 @@ function demo(home) {
         [7200 + 280 * r, 5400 + 220 * r, 280 + 12 * r, 120 + 4 * r, 5000 + 80 * r]
       ];
       if (i % 3 === 0) counts.pop();
-      data.push(...turn({ id, name: 'example-' + r, at: base - i * 86400000 - p * 1800000,
+      data.push(...turn({ id, name: 'example-' + r, at: endDay - i * 86400000 - p * 1800000,
         wait: i === 3 ? null : 1400 + r * 20, model: (i + p) % 2 ? 'demo-mini' : 'demo-large', counts }));
     }
     write(home, 'project-' + p, data, p === 2);

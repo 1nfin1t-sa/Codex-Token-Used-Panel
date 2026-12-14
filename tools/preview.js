@@ -6,37 +6,14 @@ const { chromium } = require('playwright');
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
-const { sandbox, demo, base } = require('../tests/synthetic/fixture');
+const { sandbox, demo } = require('../tests/synthetic/fixture');
 const { openIndex, indexer } = require('../plugins/usage-local-v1/lib/indexer');
 const { query } = require('../plugins/usage-local-v1/lib/query');
 const { html } = require('../plugins/usage-local-v1/scripts/server');
 const out = path.resolve(__dirname, '../docs/images');
-const fixed = new Date(base + 600000);
-
-// A deliberately fictional date marks the public previews. The real calendar
-// stays intact for the queries, native date inputs and verification.
-const endLabel = '2026-12-32';
-const fixtureDay = offset => new Date(base - offset * 86400000).toISOString().slice(0, 10);
-const labels = Object.fromEntries(Array.from({ length: 6 }, (_, i) =>
-  [fixtureDay(i), endLabel.slice(0, 8) + (Number(endLabel.slice(8)) - i)]));
-
-async function labelDates(panel) {
-  const visible = await panel.evaluate((root, days) => {
-    const doc = root.ownerDocument;
-    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    while (walker.nextNode()) {
-      const node = walker.currentNode;
-      const updated = node.data.replace(/\b\d{4}-\d{2}-\d{2}\b/g, date => days[date] ?? date);
-      if (updated !== node.data) node.data = updated;
-    }
-    for (const input of root.querySelectorAll('#dates input')) {
-      input.dataset.preview = days[input.value];
-    }
-    return root.innerText;
-  }, labels);
-  assert.ok(visible.includes(endLabel));
-  assert.ok(!visible.includes(fixtureDay(0).slice(0, 4) + '-'));
-}
+const previewDay = Date.parse('2026-12-31T12:00:00Z');
+const fixed = new Date(previewDay + 600000);
+const daysAgo = n => new Date(previewDay - n * 86400000).toISOString().slice(0, 10);
 
 async function render() {
   const box = sandbox();
@@ -44,7 +21,7 @@ async function render() {
   const feed = indexer(db, box.home);
   let browser;
   try {
-    demo(box.home);
+    demo(box.home, previewDay);
     for (let i = 0; i < 5; i++) {
       assert.equal(feed.tick(true).errors, 0);
       if (!query(db, {}, fixed).speed.analyzing) break;
@@ -120,14 +97,12 @@ async function render() {
       await blur();
       await page.mouse.move(1, 1);
       await verify();
-      await labelDates(el(selector));
-      const options = { path: path.join(out, name + '.png'), animations: 'disabled' };
+      assert.ok((await el(selector).innerText()).includes(daysAgo(0)));
       if (name === 'history') {
-        assert.equal(await el('#from').getAttribute('data-preview'), labels[fixtureDay(2)]);
-        assert.equal(await el('#to').getAttribute('data-preview'), endLabel);
-        options.style = '#dates input::before { content: attr(data-preview); position: absolute; } ' +
-          '#dates input::-webkit-datetime-edit { visibility: hidden; }';
+        assert.equal(await el('#from').inputValue(), daysAgo(2));
+        assert.equal(await el('#to').inputValue(), daysAgo(0));
       }
+      const options = { path: path.join(out, name + '.png'), animations: 'disabled' };
       if (selector === 'dialog') {
         const { x, y, width } = await el('dialog').boundingBox();
         const last = await el('#turnSpeed').boundingBox();
@@ -159,7 +134,7 @@ async function render() {
     await select('project', { label: 'API Playground' });
     await select('model', 'demo-large');
     await select('range', 'custom');
-    await el('#from').fill(fixtureDay(2));
+    await el('#from').fill(daysAgo(2));
     await waitForText('#coverage', '2 of 2');
     await el('#history > summary').click();
     await el('#list .row').first().click();
