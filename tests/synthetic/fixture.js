@@ -9,7 +9,10 @@ const marker = 'fictional-private-body';
 const thread = ['12345678', '0000', '4000', '8000', '000000000001'].join('-');
 
 function sandbox() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'usage 測試 '));
+  // Windows runners may abbreviate a profile component in TEMP. Pass the
+  // canonical path to the worker so a short name cannot mimic a linked home.
+  const parent = fs.realpathSync.native(os.tmpdir());
+  const root = fs.mkdtempSync(path.join(parent, 'usage 測試 '));
   const home = path.join(root, '.codex');
   const local = path.join(root, 'AppData', 'Local');
   for (const d of ['sessions', 'archived_sessions']) fs.mkdirSync(path.join(home, d), { recursive: true });

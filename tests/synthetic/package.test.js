@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { crc32 } = require('node:zlib');
@@ -65,6 +65,13 @@ test('standalone ZIP, manifests, stdio discovery, rendering and isolated indexin
     assert.equal(spec.cwd, f.startsWith('.') ? '.' : '$' + '{PLUGIN_ROOT}');
   }
   write(box.home, 'sample', [header(), ...turn()]);
+  const probe = spawnSync(process.execPath, ['-e', [
+    "const loc = require('./lib/paths').locations()",
+    "const path = require('node:path')",
+    "const rel = path.relative(process.env.USERPROFILE, loc.file)",
+    "if (path.isAbsolute(rel) || rel.startsWith('..')) process.exit(2)"
+  ].join(';')], { cwd, env: box.env, windowsHide: true, stdio: 'ignore' });
+  assert.equal(probe.status, 0, 'Worker must resolve an isolated local home and index');
   const child = spawn(process.execPath, read('mcp.json').mcpServers[name].args,
     { env: box.env, cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   const exit = once(child, 'exit');
@@ -97,7 +104,7 @@ test('standalone ZIP, manifests, stdio discovery, rendering and isolated indexin
     let result;
     for (let retry = 0; retry < 8 && !result?._meta.view.ready; retry++) result = await readView({});
     const view = result._meta.view;
-    assert.equal(view.ready, true);
+    assert.equal(view.ready, true, 'Expected a ready synthetic view, phase ' + (view.phase || 'unspecified'));
     assert.deepEqual(result.content, []);
     assert.equal(view.initialProject, view.projects[0].project);
     assert.equal(view.summary.total_tokens, 1500);
