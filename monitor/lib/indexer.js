@@ -1,0 +1,172 @@
+'use strict';
+const fs=require('node:fs'),path=require('node:path');
+const {DatabaseSync}=require('node:sqlite');
+const {header}=require('./project');
+const {initial,hash,walkFiles,parseTail,fields,SESSION_PARSER_VERSION}=require('./session-parser');
+const columns=['id','pair','thread','turn','model','ms','source','duration','basis',...fields,'issues'];
+// A ledger-backed turn is authoritative. Legacy-only turns keep distinct advancing
+// counters. Never let a UI replay, even after task_complete, duplicate the ledger.
+const visible=`(e.source='token_usage_record' OR (
+ NOT EXISTS(SELECT 1 FROM mirrors m WHERE m.pair=e.pair)
+ AND NOT EXISTS(SELECT 1 FROM events l WHERE l.thread=e.thread AND l.turn=e.turn AND l.source='token_usage_record')
+ AND NOT EXISTS(SELECT 1 FROM events l INDEXED BY byPair WHERE l.pair=e.pair AND l.source='token_usage_record')
+ AND (e.turn IS NOT NULL OR NOT EXISTS(SELECT 1 FROM events l WHERE l.thread=e.thread AND l.source='token_usage_record' AND l.ms IS e.ms AND l.total_tokens IS e.total_tokens))))`;
+function openIndex(file) {
+  const db=new DatabaseSync(file,{timeout:5000});
+  db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;');
+  db.exec('CREATE TABLE IF NOT EXISTS cursors (file TEXT PRIMARY KEY,offset INT,stamp REAL,size INT,signature TEXT,state TEXT);'+
+    'CREATE TABLE IF NOT EXISTS events (file TEXT, id TEXT, pair TEXT, thread TEXT, turn TEXT, model TEXT, ms INT, source TEXT, duration INT, basis TEXT,'+
+    fields.map(k=>k+' INT').join(',')+',issues TEXT, indexed INT, PRIMARY KEY(file,source,id));'+
+    'CREATE INDEX IF NOT EXISTS byTurn ON events(thread,turn,source); CREATE INDEX IF NOT EXISTS byPair ON events(pair);'+
+    'CREATE INDEX IF NOT EXISTS ledger ON events(thread,source,ms); CREATE INDEX IF NOT EXISTS byId ON events(id);'+
+    'CREATE TABLE IF NOT EXISTS ends (file TEXT,thread TEXT,turn TEXT,status TEXT, PRIMARY KEY(file,thread,turn));'+
+    'CREATE TABLE IF NOT EXISTS mirrors (file TEXT,pair TEXT,PRIMARY KEY(file,pair)); CREATE INDEX IF NOT EXISTS mirrorPair ON mirrors(pair);'+
+    'CREATE TABLE IF NOT EXISTS scopes (file TEXT PRIMARY KEY,thread TEXT,project TEXT,label TEXT);'+
+    'CREATE INDEX IF NOT EXISTS byThreadScope ON scopes(thread,project);'+
+    'CREATE VIEW IF NOT EXISTS directories AS SELECT thread,MIN(project) project,MIN(label) label FROM scopes WHERE thread IS NOT NULL GROUP BY thread HAVING COUNT(DISTINCT project)=1;'+
+    'CREATE TABLE IF NOT EXISTS info (key TEXT PRIMARY KEY,value TEXT);'+
+    'CREATE TABLE IF NOT EXISTS records AS SELECT '+columns.join(',')+',indexed FROM events WHERE 0;'+
+    'CREATE UNIQUE INDEX IF NOT EXISTS uniqueRecord ON records(id); CREATE INDEX IF NOT EXISTS d ON records(ms);'+
+    'CREATE INDEX IF NOT EXISTS t ON records(thread,turn);');
+  return db;
+}
+function signature(file,end) {
+  const fd=fs.openSync(file,'r'),len=Math.min(512,end),b=Buffer.alloc(len*2);
+  try {fs.readSync(fd,b,0,len,0);fs.readSync(fd,b,len,len,end-len);} finally {fs.closeSync(fd);}
+  return hash(b);
+}
+function indexer(db,home) {
+  const roots=['sessions','archived_sessions'].map(n=>path.join(home,n));
+  const q=s=>db.prepare(s);
+  const old=q('SELECT * FROM cursors WHERE file=?');
+  const save=q('INSERT OR REPLACE INTO cursors VALUES(?,?,?,?,?,?)');
+  const add=q('INSERT OR IGNORE INTO events VALUES(?, '+columns.map(()=>'?').join(',')+',?)');
+  const end=q('INSERT OR REPLACE INTO ends VALUES(?,?,?,?)');
+  const seen=q("SELECT 1 FROM events WHERE file=? AND thread=? AND turn IS ? AND source='token_usage_record' LIMIT 1");
+  const meta=q('INSERT OR REPLACE INTO info VALUES(?,?)');
+  const remember=q('INSERT OR IGNORE INTO mirrors VALUES(?,?)');
+  const mirrored=q('SELECT 1 FROM mirrors WHERE pair=? LIMIT 1');
+  const remove=['cursors','events','ends','mirrors','scopes'].map(t=>q('DELETE FROM '+t+' WHERE file=?'));
+  const scope=q('INSERT OR REPLACE INTO scopes VALUES(?,?,?,?)');
+  const hasScope=q('SELECT 1 FROM scopes WHERE file=?');
+  function mapFile(key,f,end,thread){
+    const proj=header(f,end,thread);
+    scope.run(key,thread,proj?.key??null,proj?.label??null);
+  }
+  const refreshSQL='INSERT OR IGNORE INTO records SELECT '+columns.join(',')+',indexed FROM events e WHERE ';
+  const priority=" ORDER BY (source='token_usage_record') DESC, indexed";
+  const refresh=q(refreshSQL+visible+priority);
+  // Compute visibility in RAM, then write *only* newly visible rows and
+  // superseded legacy snapshots. A long thread should not rewrite its history
+  // for every append. File replacements still use the authoritative rebuild.
+  db.exec('CREATE TEMP TABLE delta AS SELECT * FROM records WHERE 0;CREATE UNIQUE INDEX temp.deltaId ON delta(id)');
+  const update=q(refreshSQL.replace('INTO records','INTO delta')+'e.thread=? AND '+visible+priority);
+  const resetDelta=q('DELETE FROM delta');
+  const clear=q('DELETE FROM records WHERE thread=? AND NOT EXISTS (SELECT 1 FROM delta d WHERE d.id=records.id AND d.source=records.source)');
+  const commitDelta=q('INSERT OR IGNORE INTO records SELECT * FROM delta d WHERE NOT EXISTS (SELECT 1 FROM records r WHERE r.id=d.id)');
+  let known=new Map(),watchers=[],dirty=true,lastScan=0,failed=0,lastStatus=null;
+  const touched=new Set();
+  let lastStat=0;
+  function discover() {
+    const list=new Map(); let errors=0;
+    for(const dir of roots){
+      if(!fs.existsSync(dir))continue;
+      if(fs.lstatSync(dir).isSymbolicLink()){errors++;continue;}
+      for(const f of walkFiles(dir,n=>/^rollout-[\w.-]+\.jsonl$/i.test(path.basename(n)),[],()=>errors++))
+        list.set(hash(SESSION_PARSER_VERSION+'|'+f),f);
+    }
+    if(!errors)known=list;
+    else for(const [k,f] of list)known.set(k,f);
+    failed=errors;lastScan=Date.now();dirty=false;
+  }
+  function watch(){
+    for(const dir of roots)try{
+      const w=fs.watch(dir,{recursive:true},(type,name)=>{
+        if(type==='rename'||!name)dirty=true;
+        else touched.add(path.join(dir,name).toLowerCase());
+      });
+      w.on('error',()=>{dirty=true;});watchers.push(w);
+    }catch{}
+  }
+  function tick(force=false,interval=45000){
+    const full=force||dirty||Date.now()-lastScan>=interval||Date.now()<lastScan;
+    if(full)discover();
+    let errors=failed,changed=0,bytes=0;
+    const startCheck=Date.now();
+    const candidates=[],modified=new Set(),migration=[];
+    const scan=full||!watchers.length||startCheck-lastStat>=4000;
+    if(scan)lastStat=startCheck;
+    let rebuild=false;
+    for(const [key,f] of known){
+      if(!scan&&!touched.has(f.toLowerCase()))continue;
+      try{
+        const st=fs.lstatSync(f);if(!st.isFile()||st.isSymbolicLink()){errors++;continue;}
+        const prev=old.get(key);
+        if(!prev||st.size!==prev.size||st.mtimeMs!==prev.stamp)candidates.push({key,f,st,prev});
+        else if(full&&!hasScope.get(key))migration.push({key,f,prev});
+      }catch{dirty=true;errors++;}
+    }
+    touched.clear();
+    const gone=full&&!errors&&known.size?q('SELECT file FROM cursors').all().filter(x=>!known.has(x.file)):[];
+    const now=Date.now();
+    if(!candidates.length&&!gone.length&&!migration.length&&lastStatus&&!errors&&!lastStatus.errors&&!full){
+      lastStatus={...lastStatus,startCheck,checked:now,elapsed:now-startCheck};
+      return {...lastStatus,changed:0,bytes:0};
+    }
+    const previous=lastStatus||{};
+    const priorCount=q('SELECT COUNT(*) n FROM records').get().n;
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      for(const {key,f,prev} of migration)mapFile(key,f,prev.offset,JSON.parse(prev.state).thread);
+      for(const {key,f,st,prev} of candidates){
+        db.exec('SAVEPOINT singleFile');
+        try {
+          const append=prev && prev.size<st.size && prev.offset<=st.size && signature(f,prev.offset)===prev.signature;
+          const state=append?JSON.parse(prev.state):initial(f), start=append?prev.offset:0;
+          if(prev&&!append){rebuild=true;for(const stmt of remove)stmt.run(key);}
+          const offset=parseTail(f,start,st.size,state,r=>{
+            // Save only the hash of a mirrored cumulative UI snapshot. Hours
+            // later the same counter can be replayed under a different turn.
+            if(r.mirror){
+              if(r.pair && remember.run(key,r.pair).changes)modified.add(r.thread);
+              return false;
+            }
+            if(r.source==='token_count' && r.pair && mirrored.get(r.pair))return false;
+            const inserted=add.run(key,...columns.map(c=>r[c]??null),Date.now()).changes;
+            if(inserted)modified.add(r.thread);
+            return inserted && (r.source==='token_usage_record'||!seen.get(key,r.thread,r.turn));
+          },(thread,turn,status)=>end.run(key,thread,turn,status));
+          if(prev&&!append&&(!offset||state.bad>0&&!state.header))throw Error('incomplete replacement');
+          if(!append||!prev.offset||!hasScope.get(key))mapFile(key,f,offset,state.thread);
+          save.run(key,offset,st.mtimeMs,st.size,signature(f,offset),JSON.stringify(state));
+          db.exec('RELEASE singleFile');changed++;bytes+=st.size-start;
+        }catch{db.exec('ROLLBACK TO singleFile; RELEASE singleFile');errors++;}
+      }
+      for(const item of gone){for(const stmt of remove)stmt.run(item.file);changed++;}
+      if(changed){
+        if(rebuild||gone.length||modified.size>10){
+          db.exec('DELETE FROM records');refresh.run();
+        }else for(const id of modified){
+          resetDelta.run();update.run(id);clear.run(id);commitDelta.run();
+        }
+        meta.run('revision',String(Date.now()));
+      }
+      // Bound the latency of a newly appended, complete event by the previous
+      // stat pass and the end of this transaction. Ignore startup and migrations.
+      if(changed && !full && !errors && previous.startCheck && startCheck-previous.startCheck<8000 &&
+         !gone.length && candidates.every(x=>x.prev&&x.st.size>x.prev.size) &&
+         q('SELECT COUNT(*) n FROM records').get().n>priorCount){
+        meta.run('sample',JSON.stringify({after:previous.startCheck,through:Date.now()}));
+      }
+      const states=q('SELECT state FROM cursors').all().map(x=>JSON.parse(x.state));
+      const sum=k=>states.reduce((n,s)=>n+s[k],0);
+      const status={startCheck,checked:Date.now(),files:known.size,errors:errors+(!known.size&&states.length?1:0),bad:sum('bad'),
+        excluded:sum('excluded'),inherited:sum('inherited'),elapsed:Date.now()-now};
+      if(changed||migration.length||!lastStatus||status.errors!==lastStatus.errors)meta.run('status',JSON.stringify(status));
+      db.exec('COMMIT');lastStatus=status;
+      return {...status,changed,bytes};
+    }catch(e){db.exec('ROLLBACK');throw e;}
+  }
+  return {tick,watch,close:()=>watchers.forEach(w=>w.close())};
+}
+module.exports={openIndex,indexer};

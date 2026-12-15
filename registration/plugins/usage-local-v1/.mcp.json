@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "usage-local-v1": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "--no-warnings",
+        "./bridge.js"
+      ],
+      "cwd": "./monitor"
+    }
+  }
+}

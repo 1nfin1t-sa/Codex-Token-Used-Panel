@@ -1,0 +1,15 @@
+{
+  "name": "usage-local-v1",
+  "description": "Local token usage panel",
+  "requires_local_executor": true,
+  "interface": {
+    "displayName": "Local Token Usage",
+    "category": "Productivity",
+    "developerName": "Local project",
+    "shortDescription": "本機 Token 監測與專案篩選",
+    "capabilities": [
+      "Read"
+    ]
+  },
+  "mcpServers": "./.mcp.json"
+}
