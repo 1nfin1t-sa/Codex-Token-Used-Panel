@@ -13,6 +13,13 @@ function identify(cwd){
   const label=(flavor.basename(clean)||'根目錄').replace(/[\u202a-\u202e\u2066-\u2069]/g,'').slice(0,80);
   return {key,label};
 }
+// A tools/call scope comes from Codex, never from the widget's arguments.
+// Convert to the same alias used by session_meta before accessing SQLite.
+function panelThread(meta){
+  const id=meta?.threadId;
+  return typeof id==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)
+    ?alias(id.toLowerCase()):null;
+}
 function header(file,end,thread){
   if(!end||!thread)return null;
   const fd=fs.openSync(file,'r'),buf=Buffer.alloc(16384),chunks=[];
@@ -34,4 +41,4 @@ function header(file,end,thread){
     return null;
   }finally{fs.closeSync(fd);}
 }
-module.exports={identify,header};
+module.exports={identify,header,panelThread};

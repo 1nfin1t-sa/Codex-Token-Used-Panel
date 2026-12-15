@@ -71,6 +71,7 @@ if(embedded){
   addEventListener('openai:set_globals',e=>{if(e.detail?.globals?.theme)theme({theme:e.detail.globals.theme});});
 }
 $('revision').textContent=root.dataset.uiVersion+' · Build '+root.dataset.uiBuild;
+$('projectNote').textContent=embedded?'Checking the project for this conversation…':'The browser starts with All projects. Select a project to narrow the results.';
 if(!embedded)$('theme').options[0].text='Follow browser';
 theme(embedded&&window.openai?.theme?{theme:window.openai.theme}:{});
 os.addEventListener('change',()=>theme());
@@ -79,6 +80,23 @@ $('about').onclick=()=>$('settings').showModal();
 $('close').onclick=()=>$('settings').close();
 $('from').value=$('to').value=local(new Date());
 let p={range:$('range').value,model:'',project:'',open:'',page:1,sub:1},epoch=0,busy=false,pending=false,prev='',interval=1700;
+// Keep intent per widget. Never save a project (even All projects) globally.
+let autoProject=embedded;
+function applyInitialProject(view){
+  if(!autoProject)return;
+  const key=view.initialProject;
+  if(key&&view.projects?.some(x=>x.project===key)){
+    p.project=key;
+    autoProject=false;
+    $('projectNote').textContent='This panel opened with the initial working directory of this conversation. Choose All projects at any time to include other projects.';
+  }else if(key===''){
+    $('projectNote').textContent='No unique directory is indexed for this conversation yet. Showing All projects until a match is available or you choose a project.';
+  }else if(key===null){
+    $('projectNote').textContent='No conversation context was supplied. This view starts with All projects.';
+  }else{
+    $('projectNote').textContent='This connection is using an earlier bridge. Reopen Codex after finishing your work to enable automatic project selection.';
+  }
+}
 async function data(params){
   if(embedded){
     if(!ready){
@@ -144,7 +162,7 @@ function row(g,d){
 }
 function options(id,items){
   const el=$(id),key=JSON.stringify([p[id],items]);
-  if(el.dataset.options===key||document.activeElement===el)return;
+  if(el.dataset.options===key||(document.activeElement===el&&el.value===p[id]))return;
   el.dataset.options=key;el.length=1;
   for(const [v,label] of items)el.add(new Option(label,v));
   if(p[id]&&!items.some(([v])=>v===p[id]))el.add(new Option('No data',p[id]));
@@ -167,6 +185,7 @@ function render(v){
   $('diagnostics').textContent=itemsLabel(s.files,'file')+' · '+itemsLabel(s.bad,'invalid event')+' · '+itemsLabel(s.errors,'read error')+' · '+n(s.inherited)+' inherited events skipped · '+n(s.excluded)+' without individual usage · '+n(v.undated)+' undated';
   $('samples').textContent=a.n?speedNote(a):'';
   if(!s.checked)return;
+  applyInitialProject(v);
   options('project',projectOptions(v.projects||[]));
   options('model',v.models.map(m=>[m,m]));
   const sign=JSON.stringify([epoch,v.time,a,v.groups,v.detail?.key,v.detail?.sub,v.detail?.total,v.count]);
@@ -205,7 +224,9 @@ async function refresh(){
   const seq=epoch;busy=true;$('sync').disabled=true;
   try{
     // Page zero requests only the summary. Older Bridges may also send rows.
-    const v=await data($('history').open?{...p}:{...p,page:0,open:'',sub:1});
+    const args=$('history').open?{...p}:{...p,page:0,open:'',sub:1};
+    if(autoProject)delete args.project;
+    const v=await data(args);
     if(seq!==epoch)return;
     if(!v)throw Error('offline');
     interval=Math.max(1200,v.uiMs||1700);
@@ -241,6 +262,10 @@ $('history').ontoggle=()=>{
   change({open:'',sub:1,page:1});
 };
 for(const k of ['range','project','model','from','to'])$(k).onchange=()=>{
+  if(k==='project'){
+    autoProject=false;
+    $('projectNote').textContent='Your selection stays in this panel. A new conversation panel will try to select its own project.';
+  }
   if(k==='range')save();
   const custom=$('range').value==='custom';$('dates').hidden=!custom;
   change({range:$('range').value,project:$('project').value,model:$('model').value,from:$('from').value,to:$('to').value,page:1,open:'',sub:1},true);

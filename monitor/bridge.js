@@ -4,6 +4,7 @@
 const fs=require('node:fs'),path=require('node:path');
 const {DatabaseSync}=require('node:sqlite');
 const {snapshots}=require('./lib/snapshots');
+const {panelThread}=require('./lib/project');
 const {uiMs}=require('./settings.json');
 const resource='ui://local-usage/panel-v1.html',mimeType='text/html;profile=mcp-app';
 const dir=path.join(__dirname,'data');
@@ -30,7 +31,7 @@ let lastLaunch=0,reader,expire;
 function release(){
   if(reader){reader.db.close();reader=null;}
 }
-function read(file,instance,params){
+function read(file,instance,params,thread){
   if(reader&&reader.instance!==instance)release();
   if(!reader){
     const db=new DatabaseSync(file,{readOnly:true,timeout:1800});
@@ -38,7 +39,7 @@ function read(file,instance,params){
     reader={db,instance,get:snapshots(db)};
   }
   clearTimeout(expire);expire=setTimeout(release,10000);expire.unref();
-  try{return reader.get(params);}catch(e){release();throw e;}
+  try{return reader.get(params,new Date(),thread);}catch(e){release();throw e;}
 }
 const stamped=new Set();
 function stamp(key){
@@ -105,10 +106,10 @@ function result(method,p={},health){
       if(!fs.existsSync(path.join(dir,'panel-enabled'))||!fs.existsSync(path.join(dir,'run.json'))||!fs.existsSync(file))
         return {content:[],_meta:{view:null}};
       const {frame,...params}=p.arguments||{};
-      const view=read(file,health?.instance,params);
+      const view=read(file,health?.instance,params,panelThread(p._meta));
       const status={...view.status,checked:health?.checked||view.status.checked};
       if(health?.ready)stamp('data');
-      return {content:[],_meta:{view:{...view,status,uiMs,frameSupport:true,ready:!!health?.ready&&!status.errors}}};
+      return {content:[],_meta:{view:{initialProject:null,...view,status,uiMs,frameSupport:true,ready:!!health?.ready&&!status.errors}}};
     }
   }
   throw Error('unsupported');
