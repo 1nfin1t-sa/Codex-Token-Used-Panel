@@ -67,19 +67,23 @@ function assess(db,status,p,time,now){
  const lost=log?.gen&&log.status==='Unavailable';
  if(timing||incompatible||lost)add('warning','timing','Generation speed data is limited','Some timing evidence is unavailable or incompatible. Token counts are assessed separately.');
  if(pending&&files)add('info','recovering','Checking historical usage','Totals will update as source checks finish.');
- const scope=outside?'Outside these filters':unscoped?'Some scope details are unknown':local?'Includes this selection':globalIssue?'Unknown':'No known usage gaps';
+ const accounting=JSON.parse(one("SELECT value FROM info WHERE key='account34'")?.value||'null');
+ const review=accounting&&(accounting.conflicts||accounting.unresolved||accounting.ambiguous);
+ if(accounting?.conflicts)add('critical','identity','Conflicting usage evidence','Across all projects, some request identities have conflicting evidence. Only one source can contribute per request.');
+ else if(accounting?.ambiguous)add('warning','accounting','Some usage needs review','Global reconciliation found uncertain requests. Unverified completions are not added to usage.');
+ const scope=review?'Global reconciliation':outside?'Outside these filters':unscoped?'Some scope details are unknown':local?'Includes this selection':globalIssue?'Unknown':'No known usage gaps';
  if(outside)for(const n of notices)if(['blocked','format','record','silent'].includes(n.code))n.detail='Other filters are affected. '+n.detail;
  const evidence=log?.status||'Not checked',v=versions.map(set=>[...set].sort().join(', ')||'Unknown');
  const known=counts.required||counts.structure||counts.unknown||counts.partial||counts.inheritance;
- return {checked:now,notices,counts,scope,total,waiting,unassigned,shadowed,corroborated,files,critical,earliest,latest,recovered,
+ return {accounting,checked:now,notices,counts,scope,total,waiting,unassigned,shadowed,corroborated,files,critical,earliest,latest,recovered,
   nextCheck:Number.isFinite(nextCheck)?nextCheck:undefined,
   usageFormat:critical?'Unsupported in some sources':known?'Partially supported':!valid?'Unknown':'Compatible',
   timingFormat:incompatible?'Unsupported diagnostic source':timing?'Partially supported':evidence==='Ready'?'Compatible':'Unknown',
-  integrity:local?'Incomplete or uncertain':globalIssue||unscoped?'Unknown':pending?'Analyzing':waiting?'Waiting':!valid?'No data':'No issues detected',
+  integrity:review?'Needs review':accounting?.pending?'Reconciling':local?'Incomplete or uncertain':globalIssue||unscoped?'Unknown':pending?'Analyzing':waiting?'Waiting':!valid?'No data':'No issues detected',
   source:srcError?'Read error':pending?'Catching up':!files?'No data':'Available',
   recovery:pending?'Recovering':srcError?'Retry scheduled':total?'Pending review':'No action needed',
   index:pending?'Catching up':status.checked?'Available':'Waiting',evidence,timing,shape:diag.shape,userVersion:diag.userVersion,
   lastVerified:verified?.ms??null,lastParse:parsed,sessionVersion:v[0],schemaVersion:v[1],formatVersion:v[2],
-  parser:SESSION_PARSER_VERSION,adapter:adapter.revision,indexSchema:'3.3 + integrity 1',plugin:version,build};
+  parser:SESSION_PARSER_VERSION,adapter:adapter.revision,indexSchema:'3.3 + integrity 1 + accounting 1',plugin:version,build};
 }
 module.exports={assess};

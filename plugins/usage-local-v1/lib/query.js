@@ -126,7 +126,9 @@ function speeds(db,where,args,calculation,ready){
   const groups=db.prepare('WITH m AS (SELECT thread,turn,count(*) n'+where+
     ' AND turn IS NOT NULL GROUP BY thread,turn) SELECT m.n,min(t.validWait) wait,count(distinct t.validWait) nw,'+
     "max(t.status='task_complete') done,max(t.finish) finish,"+copies+" copies,min(coalesce(v.n,y.n)) size,min(coalesce(v.output,y.output)) tokens,min(coalesce(v.ms,y.ms)) ms,"+
-    '(SELECT count(*) FROM records x WHERE x.thread=m.thread AND x.turn=m.turn) whole '+
+    '(SELECT count(*) FROM records x WHERE x.thread=m.thread AND x.turn=m.turn'+
+     (where.includes('usage34')?" AND NOT EXISTS(SELECT 1 FROM verdict34 d WHERE d.id=x.id AND d.state='excluded') AND NOT EXISTS(SELECT 1 FROM recovered34 f WHERE f.id=x.id)":"")+
+     ') whole '+
     'FROM m JOIN clockTurns t USING(thread,turn) LEFT JOIN speedTurns v USING(file,thread,turn) '+
     'LEFT JOIN turn32 y ON y.file=t.file AND y.thread=t.thread AND y.turn=t.turn'+clean('y')+
     ' GROUP BY m.thread,m.turn ORDER BY finish DESC,m.thread,m.turn');
@@ -167,8 +169,9 @@ function query(db,p={},now=new Date(),{listThreads=true}={}){
     if(!/^[0-9a-f]{24}$/.test(p.project))throw Error('project');
     conditions.push('thread IN (SELECT thread FROM directories WHERE project=?)');args.push(p.project);
   }
-  const where=' FROM records WHERE '+conditions.join(' AND ');
-  const sql=s=>db.prepare(s);
+  const modern=db.prepare("SELECT 1 FROM sqlite_master WHERE name='usage34'").get();
+  const where=' FROM '+(modern?'usage34':'records')+' WHERE '+conditions.join(' AND ');
+  const sql=s=>db.prepare(modern?s:s.replaceAll('usage34','records'));
   const one=(s,...a)=>sql(s).get(...a);
   const all=(s,...a)=>sql(s).all(...a);
   const info=Object.fromEntries(all('SELECT key,value FROM info').map(r=>[r.key,r.value]));
@@ -190,14 +193,14 @@ function query(db,p={},now=new Date(),{listThreads=true}={}){
   const groups=compact?[]:all('SELECT '+group+' key, thread, turn, '+aggregate+where+' GROUP BY '+group+
     ' ORDER BY last DESC,key LIMIT ? OFFSET ?',...args,limit,(page-1)*limit).map(r=>{
       const status=r.turn?one('SELECT status FROM ends WHERE thread=? AND turn=? LIMIT 1',r.thread,r.turn)?.status:null;
-      return {...calculate(r),status,whole:r.turn?one('SELECT COUNT(*) n FROM records WHERE thread=? AND turn=?',r.thread,r.turn).n:1};
+      return {...calculate(r),status,whole:r.turn?one('SELECT COUNT(*) n FROM usage34 WHERE thread=? AND turn=?',r.thread,r.turn).n:1};
     });
   let detail=null;
   if(!compact && p.open && typeof p.open==='string' && p.open.length<=128){
     const part=where+' AND '+group+'=?', values=[...args,p.open];
     const entry=one('SELECT thread,turn'+part+' LIMIT 1',...values);
     if(entry){
-      const details=entry.turn?' FROM records WHERE thread=? AND turn=?':part;
+      const details=entry.turn?' FROM usage34 WHERE thread=? AND turn=?':part;
       const params=entry.turn?[entry.thread,entry.turn]:values;
       const total=calculate(one('SELECT '+aggregate+details,...params));
       const sub=Math.min(Math.max(1,+p.sub|0),Math.ceil(total.n/30)||1);
@@ -219,12 +222,12 @@ function query(db,p={},now=new Date(),{listThreads=true}={}){
   return {compatibility:require('./compatibility').assess(db,status,p,time,+now),status,speed,time,page,limit,groups,detail,count,revision:info.revision,sample,
     timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,
     summary:calculate(one('SELECT '+aggregate+where,...args)),
-    undated:one('SELECT COUNT(*) n FROM records WHERE ms IS NULL').n,
+    undated:one('SELECT COUNT(*) n FROM usage34 WHERE ms IS NULL').n,
     projects:all('SELECT project,MIN(label) label FROM directories GROUP BY project ORDER BY label COLLATE NOCASE,project'),
-    threads:compact||!listThreads?[]:all('WITH activity AS (SELECT thread, MAX(ms) latest FROM records GROUP BY thread) '+
+    threads:compact||!listThreads?[]:all('WITH activity AS (SELECT thread, MAX(ms) latest FROM usage34 GROUP BY thread) '+
       'SELECT a.thread,a.latest FROM activity a LEFT JOIN directories d ON a.thread=d.thread WHERE (? IS NULL OR d.project=?) '+
       'UNION ALL SELECT d.thread,NULL FROM directories d WHERE (? IS NULL OR d.project=?) AND NOT EXISTS '+
-      '(SELECT 1 FROM records r WHERE d.thread=r.thread) ORDER BY latest DESC,thread',...Array(4).fill(p.project||null)),
-    models:all('SELECT DISTINCT model FROM records WHERE model IS NOT NULL ORDER BY model').map(r=>r.model)};
+      '(SELECT 1 FROM usage34 r WHERE d.thread=r.thread) ORDER BY latest DESC,thread',...Array(4).fill(p.project||null)),
+    models:all('SELECT DISTINCT model FROM usage34 WHERE model IS NOT NULL ORDER BY model').map(r=>r.model)};
 }
 module.exports={query,range,calculate,speedStats};

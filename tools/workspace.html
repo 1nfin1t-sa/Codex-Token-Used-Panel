@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Example local coding session with Local Token Usage</title>
+<style>
+  /* Fictional desktop shell for a documentation screenshot. The iframe runs the plugin. */
+  * { box-sizing: border-box }
+  body {
+    margin: 0;
+    background: #181818;
+    color: #eee;
+    font: 15px/1.5 "Segoe UI", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  body, .session, .panel { display: grid; min-height: 0 }
+  body { height: 100vh; grid-template: 35px 1fr / 1fr 370px }
+  .session { grid-template-rows: 45px 1fr auto }
+  .panel { grid-template-rows: 45px 1fr; border-left: 1px solid #333 }
+  iframe { width: 100%; height: 100%; border: 0; display: block }
+  .bar { display: flex; align-items: center; gap: 12px }
+  .push { margin-left: auto }
+  svg {
+    color: inherit; width: 17px; height: 17px; flex: none;
+    fill: none; stroke: currentColor; stroke-width: 1.65;
+    stroke-linecap: round; stroke-linejoin: round;
+  }
+  .small { width: 14px; height: 14px }
+  .menu {
+    grid-column: 1 / -1; gap: 19px; padding: 0 14px 0 11px;
+    background: #1b1e1e; color: #aaa; border-bottom: 1px solid #2c2d2d; font-size: 13px;
+  }
+  .menu .nav { gap: 15px; color: #989b9a }
+  .window { color: #ddd; gap: 27px }
+  .window svg { width: 14px; height: 14px }
+  header { border-bottom: 1px solid #353535; padding: 0 15px; font-size: 14px }
+  .thread { gap: 9px; font-weight: 600; letter-spacing: -.12px }
+  .thread > svg:first-child, .thread .small { color: #aaa }
+  .thread .actions { gap: 17px; color: #ddd }
+  .tabs { padding: 0 11px; gap: 9px; white-space: nowrap; font-size: 13px; color: #a3a3a3 }
+  .tabs .new { gap: 4px }
+  .tab { color: #f5f5f5; background: #2b2b2b; border-radius: 9px; padding: 5px 9px; gap: 6px }
+  .tab .small { color: #aaa }
+  .tabs .side { border-radius: 50%; background: #2b2b2b; padding: 6px; color: #eee }
+  .tabs .push { color: #ddd }
+  .feed, .input { width: 716px; margin: 0 auto }
+  .feed { padding: 28px 0 18px }
+  .prompt {
+    padding: 12px 17px; border-radius: 20px; background: #303030;
+    width: fit-content; max-width: 535px; margin-left: auto; line-height: 23px;
+  }
+  .activity { color: #a1a1a1; font-size: 14px; gap: 8px }
+  .explore { margin: 23px 0 13px }
+  p { margin: 0; line-height: 24px }
+  .change { margin: 16px 0; border: 1px solid #383838; border-radius: 12px; overflow: hidden }
+  .file { padding: 10px 14px; gap: 8px; background: #212121; font-size: 13.5px; font-weight: 500 }
+  .file .add { color: #71d89b }
+  .file .del { color: #f18280 }
+  .file .small { color: #b0b0b0 }
+  code { font: 13.5px/1.5 "Cascadia Mono", Consolas, monospace }
+  .diff { background: #151515; padding: 7px 0; font: 14px/22px "Cascadia Mono", Consolas, monospace }
+  .line { display: flex; white-space: pre; color: #dedede }
+  .line::before { content: attr(data-line); width: 35px; text-align: right; color: #858585; font-size: 12px }
+  .line::after { content: attr(data-mark); order: 1; width: 31px; text-align: center; color: #aaa }
+  .line span { order: 2 }
+  .line.add { background: #192c23 }
+  .line.del { background: #362121 }
+  .line.add::after { color: #6fd799 }
+  .line.del::after { color: #f68f87 }
+  .diff :is(i, b, em, u) { font: inherit; text-decoration: none }
+  .diff i { color: #c7a1f4 }
+  .diff b { color: #92c9fc }
+  .diff em { color: #e9c488 }
+  .diff u { color: #91dbc5 }
+  .tested { margin: 1px 0 14px }
+  .tested code { color: #c4c4c4 }
+  .passed { color: #78ce98; margin-left: 4px; width: 15px; height: 15px }
+  p code { background: #2d2d2d; padding: 2px 5px; border-radius: 5px; color: #f0f0f0 }
+  .tools { color: #929292; margin-top: 14px; gap: 14px }
+  .tools svg { width: 15px; height: 15px }
+  .input { padding: 0 0 12px }
+  .composer {
+    background: #232323; border: 1px solid #393939; border-radius: 22px;
+    box-shadow: 0 3px 13px #0002; padding: 13px 13px 10px 16px; color: #a1a1a1;
+  }
+  .controls { margin-top: 15px; gap: 12px; font-size: 13px; color: #bbb }
+  .controls .bar, footer .bar { gap: 5px }
+  .send { background: #e9e9e9; color: #191919; border-radius: 50%; padding: 6px }
+  .send svg { width: 18px; height: 18px; stroke-width: 2 }
+  footer { color: #999; padding: 9px 8px 0; font-size: 12.5px }
+  footer svg { width: 15px; height: 15px }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute;width:0;height:0" aria-hidden="true">
+  <defs>
+    <path id="down" d="m6 9 6 6 6-6"/>
+    <path id="next" d="m9 5 7 7-7 7"/>
+    <path id="plus" d="M5 12h14M12 5v14"/>
+    <path id="close" d="m5 5 14 14M5 19 19 5"/>
+    <path id="copy" d="M8 8h12v12H8zM4 15V4h11"/>
+    <path id="terminal" d="M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM7 9l3 3-3 3m6 0h4"/>
+    <path id="folder" d="M3 5h7l2 2h9v12H3Z"/>
+    <path id="split" d="M6 3h12q3 0 3 3v12q0 3-3 3H6q-3 0-3-3V6q0-3 3-3Zm9 0v18"/>
+  </defs>
+</svg>
+<div class="bar menu">
+  <div class="bar nav">
+    <svg viewBox="0 0 24 24" style="transform:scaleX(-1)"><use href="#split"/></svg>
+    <svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>
+    <svg viewBox="0 0 24 24" opacity=".45"><use href="#next"/></svg>
+  </div>
+  <span>File</span><span>Edit</span><span>View</span><span>Help</span>
+  <div class="bar window push">
+    <svg viewBox="0 0 24 24"><path d="M4 12h16"/></svg>
+    <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
+    <svg viewBox="0 0 24 24"><use href="#close"/></svg>
+  </div>
+</div>
+<section class="session">
+  <header class="bar thread">
+    <svg viewBox="0 0 24 24"><path d="M12 4H6q-3 0-3 3v11q0 3 3 3h11q3 0 3-3v-5M9 15l1-4L19 2l3 3-9 9z"/></svg>
+    Add title search to the books API
+    <svg class="small" viewBox="0 0 24 24"><use href="#down"/></svg>
+    <div class="bar actions push">
+      <svg viewBox="0 0 24 24"><path d="M12 15V3M7 8l5-5 5 5M4 13v5q0 3 3 3h10q3 0 3-3v-5"/></svg>
+      <svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M13 6h8m-8 12h8"/></svg>
+    </div>
+  </header>
+  <main class="feed">
+    <div class="prompt">Add a title search to GET /books. Ignore case and keep the full catalog when the search box is empty.</div>
+    <div class="bar activity explore">
+      <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+      Explored 2 files
+      <svg class="small" viewBox="0 0 24 24"><use href="#next"/></svg>
+    </div>
+    <p>I’ll filter the books before pagination so the page count reflects the search results.</p>
+    <div class="change">
+      <div class="bar file">
+        <svg viewBox="0 0 24 24"><path d="M14 3H5v18h14V8ZM14 3v5h5M9 13h6m-6 4h4"/></svg>
+        src/routes/books.ts
+        <span class="add push">+5</span><span class="del">−1</span>
+        <svg class="small" viewBox="0 0 24 24"><use href="#down"/></svg>
+      </div>
+      <div class="diff">
+        <div class="line" data-line="12"><span><i>export function</i> <b>listBooks</b>(params: <u>URLSearchParams</u>) {</span></div>
+        <div class="line del" data-line="13" data-mark="−"><span>  <i>return</i> <b>paginate</b>(books, params)</span></div>
+        <div class="line add" data-line="13" data-mark="+"><span>  <i>const</i> query = params.<b>get</b>(<em>"q"</em>)?.<b>trim</b>().<b>toLowerCase</b>()</span></div>
+        <div class="line add" data-line="14" data-mark="+"><span>  <i>const</i> matches = query</span></div>
+        <div class="line add" data-line="15" data-mark="+"><span>    ? books.<b>filter</b>(book =&gt; book.title.<b>toLowerCase</b>().<b>includes</b>(query))</span></div>
+        <div class="line add" data-line="16" data-mark="+"><span>    : books</span></div>
+        <div class="line add" data-line="17" data-mark="+"><span>  <i>return</i> <b>paginate</b>(matches, params)</span></div>
+        <div class="line" data-line="18"><span>}</span></div>
+      </div>
+    </div>
+    <div class="bar activity tested">
+      <svg viewBox="0 0 24 24"><use href="#terminal"/></svg>
+      Ran <code>npm test</code>
+      <svg class="passed" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></svg>
+      3 tests passed
+    </div>
+    <p><code>GET /books?q=dune</code> now finds both <em>Dune</em> and <em>Children of Dune</em>.<br>A blank query returns all books with the original pagination.</p>
+    <div class="bar tools">
+      <svg viewBox="0 0 24 24"><use href="#copy"/></svg>
+      <svg viewBox="0 0 24 24"><path d="M4 11h4v9H4zm4 0 5-8q3 0 1 7h5q2 0 1 3l-2 7H8"/></svg>
+      <svg viewBox="0 0 24 24"><path d="M4 13h4V4H4zm4 0 5 8q3 0 1-7h5q2 0 1-3l-2-7H8"/></svg>
+    </div>
+  </main>
+  <div class="input">
+    <div class="composer">
+      Ask for follow-up changes
+      <div class="bar controls">
+        <svg viewBox="0 0 24 24"><use href="#plus"/></svg>
+        <span class="bar">Auto <svg class="small" viewBox="0 0 24 24"><use href="#down"/></svg></span>
+        <svg class="push" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+        <div class="bar send"><svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></div>
+      </div>
+    </div>
+    <footer class="bar">
+      <span class="bar"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M9 21h6m-3-4v4"/></svg>Local <svg class="small" viewBox="0 0 24 24"><use href="#down"/></svg></span>
+      <span class="bar"><svg viewBox="0 0 24 24"><use href="#folder"/></svg>API Playground</span>
+      <span class="bar push"><svg viewBox="0 0 24 24"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 15V3m0 12c0-6 12 0 12-6"/></svg>main <svg class="small" viewBox="0 0 24 24"><use href="#down"/></svg></span>
+    </footer>
+  </div>
+</section>
+<aside class="panel">
+  <header class="bar tabs">
+    <div class="bar new"><svg viewBox="0 0 24 24"><use href="#plus"/></svg>New tab</div>
+    <div class="bar tab">
+      <svg viewBox="0 0 24 24"><path d="M5 18v-6m7 6V5m7 13V9" stroke-width="2.6"/></svg>
+      Local Token Usage
+      <svg class="small" viewBox="0 0 24 24"><use href="#close"/></svg>
+    </div>
+    <svg viewBox="0 0 24 24"><use href="#plus"/></svg>
+    <svg class="push" viewBox="0 0 24 24"><path d="M14 4h6v6m-10 10H4v-6"/></svg>
+    <div class="bar side"><svg viewBox="0 0 24 24"><use href="#split"/></svg></div>
+  </header>
+  <iframe title="Local Token Usage"></iframe>
+</aside>
+</body>
+</html>

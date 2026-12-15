@@ -200,7 +200,7 @@ const warnings={'缺時間':'Missing timestamp','欄位不足':'Missing fields',
   '快取超出輸入':'Cached input exceeds input','推理超出輸出':'Reasoning exceeds output','總量不符':'Total does not match input plus output'};
 const issueText=issues=>issues.split('、').map(k=>warnings[k]||'Inconsistent usage record').join(' · ');
 function request(r){
-  const map=[['Event time',when(r.ms)],['Model',r.model],['Conversation ID',r.thread],['Turn ID',r.turn],['Request ID',r.id],['Source',r.source],
+  const map=[['Event time',when(r.ms)],['Model',r.model],[r.source==='verified_raw'?'Requesting conversation':'Conversation ID',r.thread],['Turn ID',r.source==='verified_raw'?'Execution turn unknown':r.turn],['Request ID',r.id],['Source',r.source==='verified_raw'?'Verified Guardian completion · project of parent':r.source],
     ['Input tokens',n(r.input_tokens)],['Cached input',n(r.cached_input_tokens)],['Uncached input',n(r.uncached)],['Cache hit rate',pct(r.rate)],['Output tokens',n(r.output_tokens)],
     ['Reasoning',n(r.reasoning_output_tokens)],['Non-reasoning',n(r.nonreason)],['Recorded total',n(r.total_tokens)],
     ['Timing window',r.duration?({task_started:'Turn start',user_message:'User message',tool_output:'Tool result'}[r.basis]||'N/A')+' → '+(r.source==='token_count'?'Last output':'Usage event'):'N/A'],
@@ -261,16 +261,17 @@ function showCompatibility(v){
   const c=v.compatibility,s=v.status;
   const match=c&&v.bridgeBuild===Number(root.dataset.uiBuild)&&v.workerBuild===v.bridgeBuild&&v.bridgeVersion===root.dataset.uiVersion;
   const notices=c?[...c.notices]:[];
-  if(!match)notices.push({level:'warning',title:'An earlier connection is active',detail:'Reopen Codex after your work to load matching components.'});
-  if(s.checked&&Date.now()-s.checked>8500)notices.push({level:'warning',title:'Showing previously indexed usage',detail:'The last index check is out of date.'});
+  if(!match)notices.push({level:'warning',code:'build',title:'An earlier connection is active',detail:'Reopen Codex after your work to load matching components.'});
+  if(s.checked&&Date.now()-s.checked>8500)notices.push({level:'warning',code:'stale',title:'Showing previously indexed usage',detail:'The last index check is out of date.'});
   notices.sort((a,b)=>['critical','warning','info'].indexOf(a.level)-['critical','warning','info'].indexOf(b.level));
+  const label=x=>x.code?'['+x.code+'] '+x.title:x.title;
   const lead=notices[0],banner=$('warning');
   const write=(id,t)=>{if($(id).textContent!==t)$(id).textContent=t;};
   if(lead){
     const critical=lead.level==='critical';
     banner.dataset.level=lead.level;
     $('notice').setAttribute('role',critical?'alert':'status');
-    write('headline',(critical?'!  ':lead.level==='info'?'ⓘ  ':'⚠  ')+lead.title);
+    write('headline',(critical?'!  ':lead.level==='info'?'ⓘ  ':'⚠  ')+label(lead));
     write('explanation',lead.detail+(notices.length>1?' · '+(notices.length-1)+' more in details':''));
     $('recheck').hidden=!match||lead.level==='info';
   }
@@ -293,13 +294,25 @@ function showCompatibility(v){
     ['Unrecognized events',n(c.counts.unknown||0)],['Missing or changed fields',n((c.counts.required||0)+(c.counts.structure||0)+(c.counts.partial||0))],
     ['Invalid lines',n((c.counts.syntax||0)+(c.counts.oversize||0))],['Timing flags',n(c.timing)],
     ['Unmatched activity',n(c.counts.activity||0)],['Excluded counter anomalies',n(c.shadowed)],
-    ['Matching secondary events',n(c.corroborated)],['Unattributed raw completions at scan',n(c.unassigned)],['Recovered records',n(c.recovered)],
+    ['Parser recoveries',n(c.recovered)],
     ...(c.total?[['First affected event',stamp(c.earliest)],['Last affected event',stamp(c.latest)]]:[]),
     ['Last source check',stamp(s.checked)],['Last successful usage insert',stamp(c.lastParse)],
     ['Last verified usage',stamp(c.lastVerified)],['Last compatibility check',stamp(c.checked)]);
+  const u=c?.accounting;
+  if(u)fields.push(
+    ['Usage reconciliation','Global · all dates, projects and models'],
+    ['Accounting status',u.conflicts?'Conflict':u.unresolved||u.ambiguous?'Review needed':u.complete?'Reconciled':'Checks pending'],
+    ['Raw completions observed',n(u.observed)],['Matched to primary usage',n(u.matched)],
+    ['Verified recovered requests',n(u.recovered)],['Recovered tokens',n(u.tokens)],
+    ['Pending reconciliation',n(u.pending)],['Unresolved completions',n(u.unresolved)],
+    ['Raw copies ignored',n(u.replayed)],['Duplicate requests excluded',n(u.duplicates)],
+    ['Excluded tokens',n(u.excludedTokens)],['Inherited snapshots excluded',n(u.inherited)],
+    ['Uncertain counters',n(u.ambiguous)],['Superseded sources',n(u.superseded)],
+    ['Conflicting identities',n(u.conflicts)],['Last reconciliation',stamp(u.checked)],
+    ['Unmatched at scan · historical',n(c.unassigned)+' · before reconciliation']);
   const markup=fields.map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+esc(v)+'</dd>').join('');
   if($('facts').dataset.previous!==markup){$('facts').innerHTML=markup;$('facts').dataset.previous=markup;}
-  write('otherIssues',notices.map(x=>x.title+' — '+x.detail).join('\n'));
+  write('otherIssues',notices.map(x=>label(x)+' — '+x.detail).join('\n'));
 }
 function health(v){
   const s=v.status,x=s.sources,old=!s.checked||Date.now()-s.checked>8500;
@@ -348,9 +361,12 @@ function render(v){
   options('project',projectOptions(v.projects||[]));
   options('model',v.models.map(m=>[m,m]));
   speedSummary(v.speed,a);
-  const sign=JSON.stringify([epoch,v.time,a,v.groups,v.detail,v.count,v.compatibility?.integrity]);
+  // A healthy, empty selection can report zero. A missing or delayed source cannot.
+  const integrity=v.compatibility?.integrity;
+  const uncertain=!a.n&&(stale||s.errors||s.bad||s.sources?.pending||s.sources?.catchingUp||
+    !['No issues detected','No data'].includes(integrity)||!v.compatibility?.files);
+  const sign=JSON.stringify([epoch,v.time,a,v.groups,v.detail,v.count,integrity,uncertain]);
   if(prev===sign)return;prev=sign;
-  const uncertain=!a.n&&['Unknown','Incomplete or uncertain','Analyzing'].includes(v.compatibility?.integrity);
   $('total').textContent=a.n?n(a.total_tokens):uncertain?'N/A':'0';
   $('hit').textContent=pct(a.rate);
   $('summary').innerHTML=a.n?breakdowns(a):uncertain?'<p class="empty">No confirmed usage for these filters.</p>':'<p class="empty">No usage for these filters.</p>';
@@ -425,7 +441,7 @@ async function refresh(){
 }
 function change(q,clear=false){
   p={...p,...q};epoch++;
-  if(clear){currentSpeed=null;displaySpeed();$('coverage').textContent='';$('body').hidden=true;$('state').textContent='Loading…';}
+  if(clear){$('warning').hidden=true;$('otherIssues').textContent='';currentSpeed=null;displaySpeed();$('coverage').textContent='';$('body').hidden=true;$('state').textContent='Loading…';}
   refresh();
 }
 // The disclosure belongs to this panel only. Polls never change its open state.

@@ -32,6 +32,7 @@ function openIndex(file,timeout=5000) {
     'CREATE TABLE IF NOT EXISTS records AS SELECT '+columns.join(',')+',indexed FROM events WHERE 0;'+
     'CREATE UNIQUE INDEX IF NOT EXISTS uniqueRecord ON records(id); CREATE INDEX IF NOT EXISTS d ON records(ms);'+
     'CREATE INDEX IF NOT EXISTS t ON records(thread,turn);');
+  require('./accounting').init(db);
   initClocks(db);speed.init(db);require('./integrity').init(db);require('./catalog').init(db);
   return db;
   } catch (e) {db.close();throw e;}
@@ -55,6 +56,7 @@ function indexer(db,home,options={}) {
   const writer=clockWriter(db);
   speed.init(db); // A legacy writer can supply an already-open pre-3.1 connection.
   const registry=catalog(db,roots,options);
+  const accounts=require('./accounting').account(db);
   const audit=require('./integrity').monitor(db,options.adapter);
   const pending=speed.backfill(db,signature);
   const extra=require('./extension').active(db,signature,home,!!options.fixed);
@@ -162,6 +164,7 @@ function indexer(db,home,options={}) {
     }
     lastStat=startCheck;touched.clear();backlog=false;remaining=0;
     const needs=registry.start(),files=registry.files(),candidates=[],modified=new Set(),addedIds=new Map(),migration=[];
+    for(const key of accounts.needs())needs.add(key);
     for(const key of audit.needs())needs.add(key);
     const cursors=new Map(q('SELECT * FROM cursors').all().map(x=>[x.file,x]));
     known=new Map();
@@ -225,8 +228,9 @@ function indexer(db,home,options={}) {
             return inserted && (r.source==='token_usage_record'||!seen.get(key,r.thread,r.turn));
           };
           const review=audit.begin(key,f,start,emit,e.saved);
+          const finishAccount=accounts.begin(key,f,start,review.hook);
           const offset=parseTail(f,start,st.size,state,emit,(thread,turn,status)=>end.run(key,thread,turn,status),clock.observe,false,review.hook);
-          review.finish(offset);
+          review.finish(offset);finishAccount(state,offset);
           clock.flush();
           state.clockV=CLOCK_VERSION;state.clockOffset=offset;
           if(!append||!prev.offset||!hasScope.get(key))mapFile(key,f,offset,state.thread);
@@ -260,7 +264,11 @@ function indexer(db,home,options={}) {
         gone.push(c);
       }
       if(changed){
+        // A late ledger can be in another file and a different thread.
+        // Replace the lower authority atomically, even when its owner was not touched.
+        const promote=q("DELETE FROM records WHERE source='token_count' AND id IN (SELECT id FROM events WHERE thread=? AND source='token_usage_record')");
         for(const id of modified){
+          promote.run(id);
           resetDelta.run();update.run(id);clear.run(id);commitDelta.run();
         }
         const newlyVisible=new Map();
@@ -284,6 +292,8 @@ function indexer(db,home,options={}) {
       if(reanalyzed)meta.run('clockMigration',JSON.stringify({reanalyzed,migrationBytes,elapsed:Date.now()-now}));
       const sum=k=>states.reduce((n,s)=>n+(s[k]||0),0);
       const complete=!errors&&!sources.pending&&!remaining&&!sum('bad');
+      accounts.reconcile(complete&&!sources.unexpected&&!q('SELECT 1 FROM integrity33 WHERE gaps>0 LIMIT 1').get(),
+        !!(changed&&!lastStatus),!!(sources.pending||remaining));
       const status={startCheck,clockPending,checked:Date.now(),files:files.size,errors,bad:sum('bad'),
         excluded:sum('excluded'),inherited:sum('inherited'),elapsed:Date.now()-startCheck,sources};
       const stored=lastStatus||JSON.parse(q("SELECT value FROM info WHERE key='status'").get()?.value||'{}');
@@ -312,7 +322,7 @@ function indexer(db,home,options={}) {
     }while(s.sources.pending||backlog||(!s.errors&&(more||q('SELECT 1 FROM queue32 LIMIT 1').get()||
       q('SELECT 1 FROM cursors a LEFT JOIN cursor32 b USING(file) WHERE a.offset IS NOT b.offset OR a.signature IS NOT b.signature LIMIT 1').get())));
     ms=performance.now()-t;
-    return {...s,total,ms,maxBatch,steps,...registry.stats,...audit.stats};
+    return {...s,total,ms,maxBatch,steps,...registry.stats,...audit.stats,...accounts.stats};
   }
   return {tick,watch,drain,recheck(){registry.retry();extra.retry();dirty=true;},audit:audit.stats,stats:registry.stats,close:()=>{
     registry.close();watching=false;watchers.forEach(w=>w.close());watchers.clear();rootIds.clear();

@@ -92,7 +92,7 @@ function engine(loc){
         if(!fs.existsSync(loc.file))return {phase:'indexing'};
         reader=new DatabaseSync(loc.file,{readOnly:true,timeout:250});
         reader.exec('PRAGMA query_only=ON;PRAGMA temp_store=MEMORY;PRAGMA cache_size=-8192');
-        if(!reader.prepare("SELECT 1 FROM sqlite_master WHERE name='timing32'").get()){
+        if(!reader.prepare("SELECT 1 FROM sqlite_master WHERE name='usage34'").get()){
           releaseReader();return {phase:'prior-writer'};
         }
         get=snapshots(reader);
@@ -105,7 +105,7 @@ function engine(loc){
       const current={...view.status,...(status||{}),checked};
       const stale=Date.now()-checked;
       return {initialProject:null,...view,status:current,ready:!failed&&!!(lock||shared)&&!current.errors&&stale>=-50&&stale<8500,
-        workerBuild,uiMs:1700,frameSupport:true,engine:'3.3.0',role:lock?'writer':'reader'};
+        workerBuild,uiMs:1700,frameSupport:true,engine:'3.4.0',role:lock?'writer':'reader'};
     }catch(e){
       releaseReader();
       if(![5,6].includes(e.errcode))release();

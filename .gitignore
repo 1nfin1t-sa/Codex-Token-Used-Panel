@@ -1,0 +1,17 @@
+/dist/
+node_modules/
+.env*
+*.sqlite*
+*.db*
+*.jsonl
+*.log
+*.zip
+*.patch
+**/.DS_Store
+Thumbs.db
+auth.json
+config.toml
+.codex/
+sessions/
+archived_sessions/
+coverage/

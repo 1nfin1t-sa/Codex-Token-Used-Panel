@@ -60,6 +60,7 @@ function consume(s,row,emit,finish,observe,guard) {
   const p=row?.payload;
   if(!p || typeof p!=='object'||Array.isArray(p)){guard?.row(s,row,timestampMs(row?.timestamp),null);return;}
   const ms=timestampMs(row.timestamp), event=row.type==='event_msg'?p.type:null;
+  guard?.evidence?.(s,row,ms,event);
   if(row.type==='session_meta'){
     guard?.row(s,row,ms,event);
     if(!s.header) {
