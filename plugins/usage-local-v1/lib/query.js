@@ -1,6 +1,8 @@
 'use strict';
 const {fields}=require('./session-parser');
 const {outputTps}=require('./metrics');
+const {version}=require('./hybrid');
+const {progress}=require('./speed-index');
 const group="thread||'/'||COALESCE(turn,id)";
 const aggregate=['COUNT(*) n','MAX(ms) last','MIN(ms) first','MAX(indexed) AS "indexed"',
   'COUNT(duration) samples','SUM(duration) durationMs','SUM(CASE WHEN duration>0 AND output_tokens>=0 THEN output_tokens END) timedOutput',
@@ -50,7 +52,8 @@ function speedStats(rows,waits=[]){
   let n=0,totalOutput=0;
   for(const r of rows){
     n++;
-    if(r.output_tokens>=0)totalOutput+=r.output_tokens;
+    if(totalOutput!=null&&Number.isSafeInteger(r.output_tokens)&&r.output_tokens>=0)totalOutput+=r.output_tokens;
+    else totalOutput=null;
     const ok=r.ms!=null&&r.msGen>0&&r.output_tokens>1&&!r.reason&&r.kind;
     function include(b){
       if(!ok){inc(b.reasons,r.reason||'No matching timing');b.skipped++;return;}
@@ -70,16 +73,67 @@ function speedStats(rows,waits=[]){
   }
   const sample=waits.slice().sort((a,b)=>a-b),k=sample.length;
   const ttft={n:k,mean:k?sample.reduce((a,b)=>a+b,0)/k:null,median:k?(sample[(k-1)>>1]+sample[k>>1])/2:null};
-  return {version:'2.1.0',latest,ten,filtered,ttft,n,totalOutput};
+  return {version,latest,ten,filtered,ttft,n,totalOutput};
 }
-function speeds(db,where,args){
+const speedJoin31=speedJoin+' LEFT JOIN speedRequests s ON s.file=c.file AND s.id=c.id';
+const timingColumns='c.msGen,c.reason,c.kind,s.s6,s.excluded,s.tools,s.method';
+function selected(row,calculation){
+  if(calculation==='legacy')return row;
+  if(calculation==='s6'||row.method==='S6'&&row.s6>0){
+    return {...row,msGen:row.s6,reason:row.excluded,kind:row.s6?'Model item interval union':null};
+  }
+  if(!row.msGen&&row.excluded==='Pending')return {...row,reason:'Pending'};
+  return row;
+}
+function speeds(db,where,args,calculation,ready){
   const base='SELECT id,thread,turn,ms,source,model,output_tokens'+where;
-  const rows=db.prepare('SELECT r.ms,r.model,r.output_tokens,c.msGen,c.reason,c.kind FROM ('+base+') r'+speedJoin+speedOrder);
-  // A turn contributes once, independently of how many requests matched.
-  const waits=db.prepare('SELECT MIN(t.validWait) wait FROM (SELECT DISTINCT thread,turn'+where+
-    ' AND turn IS NOT NULL) r JOIN clockTurns t USING(thread,turn) WHERE t.validWait IS NOT NULL '+
-    'GROUP BY r.thread,r.turn HAVING COUNT(DISTINCT t.validWait)=1').all(...args).map(r=>r.wait);
-  return speedStats(rows.iterate(...args),waits);
+  const rows=db.prepare('SELECT r.ms,r.model,r.output_tokens,'+timingColumns+' FROM ('+base+') r'+speedJoin31+speedOrder);
+  const mix={s3Only:0,s6Only:0,both:0,S3:0,S6:0,other:0,pending:0,unavailable:0,excludedOutput:0,primary:{}};
+  function *project(){
+    for(const r of rows.iterate(...args)){
+      const a=!!r.msGen,b=ready&&!!r.s6;
+      if(a&&b)mix.both++;else if(a)mix.s3Only++;else if(b)mix.s6Only++;
+      if(a)mix.S3++;else if(b)mix.S6++;
+      const chosen=selected(r,calculation);
+      if(!chosen.msGen){
+        const reason=calculation==='legacy'?r.reason:r.excluded==='Pending'||r.reason==='Pending'?'Pending':
+          r.tools?'Incomplete tool-call timing':r.excluded||r.reason;
+        const name=reason||'No matching timing';
+        mix.primary[name]=(mix.primary[name]||0)+1;
+        if(name==='Pending')mix.pending++;else mix.unavailable++;
+        if(!Number.isSafeInteger(r.output_tokens)||r.output_tokens<0||mix.excludedOutput==null)mix.excludedOutput=null;
+        else mix.excludedOutput+=r.output_tokens;
+      }
+      yield chosen;
+    }
+  }
+  // Group before joining. Only a full matched turn contributes a turn rate.
+  const waits=[],turns={completed:0,eligible:0,partial:0,ms:0,tokens:0,last:null};
+  const groups=db.prepare('WITH m AS (SELECT thread,turn,count(*) n'+where+
+    ' AND turn IS NOT NULL GROUP BY thread,turn) SELECT m.n,min(t.validWait) wait,count(distinct t.validWait) nw,'+
+    "max(t.status='task_complete') done,max(t.finish) finish,count(*) copies,min(v.n) size,min(v.output) tokens,min(v.ms) ms,"+
+    '(SELECT count(*) FROM records x WHERE x.thread=m.thread AND x.turn=m.turn) whole '+
+    'FROM m JOIN clockTurns t USING(thread,turn) LEFT JOIN speedTurns v USING(file,thread,turn) '+
+    'GROUP BY m.thread,m.turn ORDER BY finish DESC,m.thread,m.turn');
+  for(const r of groups.iterate(...args)){
+    if(r.nw===1)waits.push(r.wait);
+    if(!r.done)continue;
+    turns.completed++;
+    if(r.n!==r.whole){turns.partial++;continue;}
+    if(!ready||r.copies!==1||!r.ms||r.n!==r.size)continue;
+    turns.eligible++;turns.ms+=r.ms;turns.tokens+=r.tokens;
+    turns.last??={finish:r.finish,tokens:r.tokens,ms:r.ms,n:r.n,tps:outputTps(r.tokens,r.ms)};
+  }
+  const result=speedStats(project(),waits);
+  return {...result,version,calculation,mix,turns};
+}
+function explain(r,calc,ready){
+  const result=requestSpeed(selected(r,calc));
+  const proof=ready&&r.proof?JSON.parse(r.proof):null;
+  return {...result,method:result.ms?(calc==='s6'||calc==='hybrid'&&r.method==='S6'?'S6':'S3'):null,
+    s3:r.msGen||r.reason||'No matching timing',s6:ready?r.s6||r.excluded||'No matching timing':'Pending',
+    why:ready?r.why:null,tools:ready?r.tools:null,short:proof?.short??false,
+    difference:proof&&r.msGen?Math.abs(r.msGen/r.s6-1):null};
 }
 function requestSpeed(r){
   const ok=r.msGen>0&&r.output_tokens>1&&r.kind&&!r.reason;
@@ -105,8 +159,11 @@ function query(db,p={},now=new Date(),{listThreads=true}={}){
   const info=Object.fromEntries(all('SELECT key,value FROM info').map(r=>[r.key,r.value]));
   const status=JSON.parse(info.status||'{}');
   const sample=JSON.parse(info.sample||'null');
-  const speed=speeds(db,where,args);
-  speed.analyzing=!info.clockVersion||!!status.clockPending;
+  const migration=progress(db),ready=migration.pending===0;
+  const calculation=!ready||p.calculation==='legacy'?'legacy':p.calculation==='s6'?'s6':'hybrid';
+  const speed=speeds(db,where,args,calculation,ready);
+  speed.progress=migration;
+  speed.analyzing=!ready||!info.clockVersion||!!status.clockPending;
   // Page zero is the compact view (number for MCP, string for HTTP).
   // Skip grouping, request lookups and the list of IDs while history is closed.
   const compact=p.page===0||p.page==='0';
@@ -126,12 +183,13 @@ function query(db,p={},now=new Date(),{listThreads=true}={}){
       const params=entry.turn?[entry.thread,entry.turn]:values;
       const total=calculate(one('SELECT '+aggregate+details,...params));
       const sub=Math.min(Math.max(1,+p.sub|0),Math.ceil(total.n/30)||1);
-      const items=all('SELECT r.*,c.msGen,c.kind,c.reason FROM (SELECT *'+details+') r'+speedJoin+speedOrder+
+      const items=all('SELECT r.*,'+timingColumns+',s.why,s.proof FROM (SELECT *'+details+') r'+speedJoin31+speedOrder+
         ' LIMIT 30 OFFSET ?',...params,(sub-1)*30).map(r=>{
-        const {pair,msGen,kind,reason,...item}=r;
-        return calculate({...item,id:item.id.slice(0,12),speed:requestSpeed(r)});
+        const {pair,msGen,kind,reason,s6,excluded,tools,method,why,proof,...item}=r;
+        return calculate({...item,id:item.id.slice(0,12),speed:explain(r,calculation,ready)});
       });
-      const timing=speeds(db,details,params);
+      const timing=speeds(db,details,params,calculation,ready);
+      total.turnRate=timing.turns.last;
       total.speed=timing.filtered;
       total.turnTTFT=timing.ttft.median;
       const message=entry.turn?one("SELECT tokens,stop-begin ms FROM clockItems WHERE thread=? AND turn=? AND type='AgentMessage' "+

@@ -4,6 +4,7 @@ const {DatabaseSync}=require('node:sqlite');
 const {initClocks,clockWriter,CLOCK_VERSION}=require('./metrics');
 const {header}=require('./project');
 const {initial,hash,walkFiles,parseTail,fields,SESSION_PARSER_VERSION}=require('./session-parser');
+const speed=require('./speed-index');
 const columns=['id','pair','thread','turn','model','ms','source','duration','basis',...fields,'issues'];
 // A ledger-backed turn is authoritative. Legacy-only turns keep distinct advancing
 // counters. Never let a UI replay, even after task_complete, duplicate the ledger.
@@ -30,7 +31,7 @@ function openIndex(file,timeout=5000) {
     'CREATE TABLE IF NOT EXISTS records AS SELECT '+columns.join(',')+',indexed FROM events WHERE 0;'+
     'CREATE UNIQUE INDEX IF NOT EXISTS uniqueRecord ON records(id); CREATE INDEX IF NOT EXISTS d ON records(ms);'+
     'CREATE INDEX IF NOT EXISTS t ON records(thread,turn);');
-  initClocks(db);
+  initClocks(db);speed.init(db);
   return db;
   } catch (e) {db.close();throw e;}
 }
@@ -53,6 +54,15 @@ function indexer(db,home) {
   const resetClock=['clockTurns','clockItems','clockRequests'].map(t=>q('DELETE FROM '+t+' WHERE file=?'));
   const remove=[...resetClock,...['cursors','events','ends','mirrors','scopes'].map(t=>q('DELETE FROM '+t+' WHERE file=?'))];
   const writer=clockWriter(db);
+  speed.init(db); // A legacy writer can supply an already-open pre-3.1 connection.
+  const pending=speed.backfill(db,signature);
+  let more=true,retryAfter=0;
+  function advance(){
+    if(Date.now()<retryAfter)return;
+    const task=pending.batch(known);
+    more=task.pending>0;
+    retryAfter=task.errors?Date.now()+45000:0;
+  }
   const staleClock=prev=>{
     const s=JSON.parse(prev.state);
     return s.clockV!==CLOCK_VERSION||s.clockOffset!==prev.offset;
@@ -157,6 +167,7 @@ function indexer(db,home) {
     const gone=full&&!errors&&known.size?missing:[];
     const now=Date.now();
     if(!candidates.length&&!gone.length&&!migration.length&&!missing.length&&lastStatus&&!errors&&!lastStatus.errors&&!full){
+      if(more)advance();
       lastStatus={...lastStatus,startCheck,checked:now,elapsed:now-startCheck};
       return {...lastStatus,changed:0,bytes:0};
     }
@@ -171,9 +182,10 @@ function indexer(db,home) {
         try {
           const append=prev && (backfill||prev.size<st.size) && prev.offset<=st.size && signature(f,prev.offset)===prev.signature;
           const state=append?JSON.parse(prev.state):initial(f), start=append?prev.offset:0;
-          if(prev&&!append){rebuild=true;for(const stmt of remove)stmt.run(key);}
+          if(prev&&!append){pending.reset(key);rebuild=true;for(const stmt of remove)stmt.run(key);}
           const clock=writer(key);
           if(append&&staleClock(prev)){
+            pending.reset(key);
             // One historical pass, no insert/replace of usage, IDs or legacy timing.
             for(const stmt of resetClock)stmt.run(key);
             const t=initial(f);
@@ -235,6 +247,7 @@ function indexer(db,home) {
       const stored=lastStatus||JSON.parse(q("SELECT value FROM info WHERE key='status'").get()?.value||'{}');
       if(changed||migration.length||status.errors!==stored.errors)meta.run('status',JSON.stringify(status));
       db.exec('COMMIT');lastStatus=status;
+      if(changed||more||full){try{advance();}catch{more=true;retryAfter=Date.now()+45000;}}
       return {...status,changed,bytes};
     }catch(e){db.exec('ROLLBACK');throw e;}
   }
@@ -242,4 +255,4 @@ function indexer(db,home) {
     watching=false;watchers.forEach(w=>w.close());watchers.clear();rootIds.clear();
   }};
 }
-module.exports={openIndex,indexer};
+module.exports={openIndex,indexer,signature};

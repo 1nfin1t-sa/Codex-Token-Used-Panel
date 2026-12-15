@@ -170,4 +170,4 @@ function clockWriter(db){
   }
   return writer;
 }
-module.exports={outputTps,exactInterval,estimate,initClocks,clockWriter,CLOCK_VERSION};
+module.exports={outputTps,exactInterval,estimate,initClocks,clockWriter,CLOCK_VERSION,validClock,MIN_WINDOW_MS};

@@ -1,23 +1,23 @@
-# Codex Token Used Panel v3.0.0 — Run the panel with Node.js and stdio
+# Codex Token Used Panel v3.1.0 — Hybrid timing and sample coverage
 
-**Historical source release · 3.0.0 · Build 1**  
-Original completion 2026-12-13. This archive was published later to preserve the project history. For a supported installation use the [latest stable release](https://github.com/1nfin1t-sa/Codex-Token-Used-Panel/releases/latest).
+**Historical source release · 3.1.0 · Build 1**  
+Original completion 2026-12-14. This archive was published later to preserve the project history. For a supported installation use the [latest stable release](https://github.com/1nfin1t-sa/Codex-Token-Used-Panel/releases/latest).
 
 ## Overview
 
-The plugin moves indexing out of the separately managed Windows service. Windows migration and native panel checks continued on December 14.
+A first-request estimate alone left later eligible requests out of the generation rate. Hybrid makes more usable intervals visible.
 
 ## What’s new
 
-A Node.js stdio bridge serves the embedded UI. A worker thread opens the index on demand. One writer coordinates access for multiple views. The marketplace and plugin identifiers remain stable.
+Hybrid prefers eligible S3 measurements and can use S6 item intervals when the required timing evidence exists. Legacy S3 stays selectable. Turn details show which observations qualified.
 
 ## Improvements and accuracy
 
-The native runtime drops the launcher, startup scripts and loopback HTTP requirement. It retains the project, model and calendar filters, English UI and first-request speed estimate.
+Overlapping intervals count once. Gaps stay outside the measured duration. Filtered averages divide eligible output by eligible seconds and show coverage for both requests and output. Timing can backfill separately from usage.
 
 ## Compatibility and known limitations
 
-Requires Node.js 24 or later with built-in SQLite and a compatible local plugin host. A portable runtime does not establish native integration on every desktop. This release reads plain sessions.
+Incomplete timing and ambiguous boundaries leave samples unavailable. Changing the calculation can change estimated speed without changing usage. This version predates the later diagnostic timing recovery.
 
 ## Privacy and security
 
@@ -31,6 +31,6 @@ Keep this archive for inspection. Use the [current installation guide](https://g
 
 This snapshot preserves the released marketplace descriptor and complete plugin runtime. It omits machine-specific deployment tooling and local indexes. The native panel needs a compatible Codex host and Node.js 24+ with SQLite.
 
-[Browse v3.0.0](https://github.com/1nfin1t-sa/Codex-Token-Used-Panel/tree/v3.0.0) · [ZIP](https://github.com/1nfin1t-sa/Codex-Token-Used-Panel/archive/refs/tags/v3.0.0.zip) · [tar.gz](https://github.com/1nfin1t-sa/Codex-Token-Used-Panel/archive/refs/tags/v3.0.0.tar.gz)
+[Browse v3.1.0](https://github.com/1nfin1t-sa/Codex-Token-Used-Panel/tree/v3.1.0) · [ZIP](https://github.com/1nfin1t-sa/Codex-Token-Used-Panel/archive/refs/tags/v3.1.0.zip) · [tar.gz](https://github.com/1nfin1t-sa/Codex-Token-Used-Panel/archive/refs/tags/v3.1.0.tar.gz)
 
 [MIT license](LICENSE) · [Attribution](THIRD_PARTY_NOTICES.md)

@@ -192,4 +192,4 @@ function parseTail(file,from,until,s,emit,finish,observe,clocksOnly=false) {
   } finally {fs.closeSync(fd);}
   return committed;
 }
-module.exports={SESSION_PARSER_VERSION,parseTail,walkFiles,normalizeUsage,initial,hash,alias,warnings,fields};
+module.exports={SESSION_PARSER_VERSION,parseTail,walkFiles,normalizeUsage,initial,hash,alias,warnings,fields,metadataRow};

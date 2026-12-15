@@ -14,8 +14,9 @@ let stored={},failures=0,frame='';
 try{stored=JSON.parse(localStorage.getItem(prefs))||{};}catch{}
 function save(){
   // No usage, thread IDs, paths or project selections in the browser profile.
-  try{localStorage.setItem(prefs,JSON.stringify({theme:$('theme').value,range:$('range').value}));}catch{}
+  try{localStorage.setItem(prefs,JSON.stringify({theme:$('theme').value,range:$('range').value,calculation:$('calculation').value}));}catch{}
 }
+if(stored.calculation==='legacy')$('calculation').value='legacy';
 if(['light','dark','auto'].includes(stored.theme))$('theme').value=stored.theme;
 if(['today','week','all'].includes(stored.range))$('range').value=stored.range;
 const esc=v=>String(v??'N/A').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -79,7 +80,7 @@ $('theme').onchange=()=>{theme();save();};
 $('about').onclick=()=>$('settings').showModal();
 $('close').onclick=()=>$('settings').close();
 $('from').value=$('to').value=local(new Date());
-let p={range:$('range').value,model:'',project:'',open:'',page:1,sub:1},epoch=0,busy=false,pending=false,prev='',interval=1700;
+let p={calculation:$('calculation').value,range:$('range').value,model:'',project:'',open:'',page:1,sub:1},epoch=0,busy=false,pending=false,prev='',interval=1700;
 // Keep intent per widget. Never save a project (even All projects) globally.
 let autoProject=embedded;
 function applyInitialProject(view){
@@ -137,8 +138,12 @@ function displaySpeed(){
     list.push(title+' within the selected filters. '+itemsLabel(b.n,'sample')+'.');
     if(b.n){
       list.push((recent?when(b.newest)+' · '+(b.model||'Unknown model'):when(b.oldest)+' – '+when(b.newest))+'.');
-      list.push(n(b.tokens)+' output tokens / '+seconds(b.ms)+' = '+value+' tokens/s. Estimated with turn TTFT excluded.');
-      list.push('Local endpoints · '+describe(b.sources)+'.');
+      list.push(n(b.tokens)+' output tokens / '+seconds(b.ms)+' = '+value+' tokens/s. Estimated · '+(s.calculation==='legacy'?'Legacy S3':'Hybrid')+'.');
+      const counts=Object.entries(b.sources).reduce((o,[kind,num])=>{
+        const method=kind==='Model item interval union'?'S6':'S3';
+        o[method]=(o[method]||0)+num;return o;
+      },{});
+      list.push('Timing · '+describe(counts)+' ('+describe(b.sources)+').');
     }
     if(b.skipped){
       list.push((recent&&b.n?'Skipped newer requests':'Skipped requests')+' · '+n(b.skipped)+' ('+describe(b.reasons)+').');
@@ -146,6 +151,9 @@ function displaySpeed(){
     }
     if(!b.n&&!b.reasons.Pending)list.push('No eligible timing for these filters.');
   }else list.push('No generation timing available.');
+  const aged=mode.value==='latest'&&b?.n&&b.skipped;
+  $('sampleAge').hidden=!aged;
+  $('sampleAge').textContent=aged?'Sample · '+when(b.newest)+' · '+n(b.skipped)+' newer skipped':'';
   const hint=list.join(' ');
   $('speedHint').textContent=$('samples').textContent=hint;
   const brief=b?.skipped?' '+n(b.skipped)+(mode.value==='latest'&&b.n?' newer':'')+' skipped. See Settings and help for reasons.':'';
@@ -156,19 +164,26 @@ function speedSummary(s,a){
   if(currentSpeed&&JSON.stringify(currentSpeed)===JSON.stringify(s))return;
   currentSpeed=s;displaySpeed();
   const coverage=x=>x==null?'N/A':(100*x).toFixed(2)+'%';
-  const t=s?.ttft;
-  $('coverage').textContent=!s?'':n(s.filtered.n)+' of '+itemsLabel(s.n,'request')+' eligible ('+
-    coverage(s.n?s.filtered.n/s.n:null)+'). Output coverage '+coverage(s.totalOutput?s.filtered.tokens/s.totalOutput:null)+
+  const t=s?.ttft,m=s?.mix,u=s?.turns,last=u?.last;
+  $('engineNote').textContent=s?'Speed engine '+s.version+' · '+(s.calculation==='legacy'?'Legacy S3':'Hybrid')+' · Local estimates':'';
+  $('methods').textContent=s?.progress?.pending?'Hybrid results will appear when timing analysis finishes.':m?'Eligible by method · S3 only '+n(m.s3Only)+' · S6 only '+n(m.s6Only)+' · Both '+n(m.both)+'. Hybrid selects '+n(m.S3)+' S3 and '+n(m.S6)+' S6.':'';
+  $('reasons').textContent=m?'Skipped · '+n(m.pending)+' pending, '+n(m.unavailable)+' unavailable · '+n(m.excludedOutput)+' output tokens. '+describe(m.primary):'';
+  $('turnSpeed').textContent=s?.progress?.pending?'Pending':u?'Hybrid turn coverage · '+n(u.eligible)+' of '+n(u.completed)+' ('+coverage(u.completed?u.eligible/u.completed:null)+'). Last eligible completed turn · '+
+    (last?when(last.finish)+' · '+tps(last.tps)+' tokens/s (estimated) · '+n(last.tokens)+' output tokens / '+seconds(last.ms):'N/A')+'. Partial turns are excluded.':'';
+  
+  $('coverage').textContent=!s?'':'Request coverage · '+n(s.filtered.n)+' of '+itemsLabel(s.n,'request')+' eligible ('+
+    coverage(s.n?s.filtered.n/s.n:null)+'). Output token coverage '+coverage(s.totalOutput?s.filtered.tokens/s.totalOutput:null)+
     '. Turn TTFT · '+itemsLabel(t.n,'sample')+', mean '+seconds(t.n?Math.round(t.mean):null)+', median '+seconds(t.median)+
     '. Request throughput including wait · '+tps(a.tps)+' tokens/s ('+itemsLabel(a.samples,'request')+').';
 }
 function metrics(s){
   const b=s.speed;
   return '<div class="stats"><div class="hero"><span>Total tokens</span><strong>'+n(s.total_tokens)+'</strong></div>'+
-    '<div><span>Cache hit rate</span><strong>'+pct(s.rate)+'</strong></div><div><span>Generation tokens/s</span><strong>'+
+    '<div><span>Cache hit rate</span><strong>'+pct(s.rate)+'</strong></div><div><span>Eligible requests · tokens/s</span><strong>'+
     (b?.n?tps(b.tps)+' <span>Estimated</span>':b?.quality==='pending'?'Pending':'N/A')+'</strong></div></div>'+
     '<p class="hint">Turn TTFT · '+seconds(s.turnTTFT)+' · '+n(b?.n??0)+' of '+itemsLabel(s.n,'request')+' eligible · '+seconds(b?.n?b.ms:null)+'</p>'+
     (s.message?'<p class="hint">Latest timed message · '+n(s.message.tokens)+' content tokens / '+seconds(s.message.ms)+' = '+tps(s.message.tps)+' tokens/s (item only)</p>':'')+
+    '<p class="hint">Full turn · Hybrid · '+(s.turnRate?tps(s.turnRate.tps)+' tokens/s (estimated) · '+seconds(s.turnRate.ms):'N/A')+'</p>'+
     breakdowns(s);
 }
 function breakdowns(s){
@@ -187,7 +202,10 @@ function request(r){
     ['Timing window',r.duration?({task_started:'Turn start',user_message:'User message',tool_output:'Tool result'}[r.basis]||'N/A')+' → '+(r.source==='token_count'?'Last output':'Usage event'):'N/A'],
     ['Request duration (legacy)',seconds(r.duration)],['Request throughput (incl. wait)',tps(r.tps)+' tokens/s'],
     ['Generation duration',seconds(r.speed?.ms)],['Generation tokens/s',tps(r.speed?.tps)],
-    ['Timing quality',r.speed?.quality],['Timing source',r.speed?.source?'Turn TTFT to '+r.speed.source:r.speed?.reason]];
+    ['Timing quality',r.speed?.quality],['Timing source',r.speed?.method==='S6'?r.speed.source:r.speed?.source?'Turn TTFT to '+r.speed.source:r.speed?.reason],
+    ['S3 · Turn TTFT',typeof r.speed?.s3==='number'?seconds(r.speed.s3):r.speed?.s3],
+    ['S6 · Model intervals',typeof r.speed?.s6==='number'?seconds(r.speed.s6)+(r.speed.short?' · Short interval':''):r.speed?.s6],
+    ['Tool calls',n(r.speed?.tools)],['Hybrid decision',r.speed?.why],['Relative rate difference',pct(r.speed?.difference)]];
   return '<details data-id="'+esc(r.id)+'"><summary><span class="end">'+n(r.total_tokens)+' tokens</span>'+when(r.ms,true)+' · '+esc(r.model)+(r.issues?' ⚠':'')+
     '</summary>'+(r.issues?'<p class="warn">'+esc(issueText(r.issues))+'</p>':'')+'<dl>'+map.map(([k,v])=>'<dt>'+k+'</dt><dd>'+esc(v)+'</dd>').join('')+'</dl></details>';
 }
@@ -232,7 +250,10 @@ function render(v){
   $('last').textContent=s.checked?'Last checked '+when(s.checked):'';
   if(s.checked)$('last').dateTime=new Date(s.checked).toISOString();
   $('diagnostics').textContent=itemsLabel(s.files,'file')+' · '+itemsLabel(s.bad,'invalid event')+' · '+itemsLabel(s.errors,'read error')+' · '+n(s.inherited)+' inherited events skipped · '+n(s.excluded)+' without individual usage · '+n(v.undated)+' undated';
-  if(v.speed?.analyzing)$('state').textContent='Analyzing historical timing…';
+  if(v.speed?.analyzing&&!stale){
+    const x=v.speed.progress;
+    $('state').textContent=x?.pending?'Analyzing timing · '+n(x.total-x.pending)+' of '+n(x.total)+' files. Showing Legacy S3.':'Analyzing historical timing…';
+  }
   if(s.checked&&!v.speed)$('state').textContent='An earlier bridge is still connected. Reopen Codex after your work to enable speed estimates.';
   if(!s.checked)return;
   applyInitialProject(v);
@@ -282,6 +303,10 @@ async function refresh(){
     if(autoProject)delete args.project;
     const v=await data(args);
     if(seq!==epoch)return;
+    if(v?.phase==='prior-writer'){
+      $('state').textContent='An older index writer is still connected. Close older usage panels or restart Codex after your work.';
+      $('state').className='warn';interval=4500;return;
+    }
     if(v?.phase==='indexing'||v?.phase==='busy'){
       $('state').textContent=v.phase==='busy'?'The local index is busy. Retrying…':'Updating the local index…';
       $('state').className='';interval=1400;return;
@@ -318,6 +343,9 @@ $('history').ontoggle=()=>{
   $('pager').replaceChildren();
   $('counts').textContent=$('history').open?'Loading turns…':'';
   change({open:'',sub:1,page:1});
+};
+$('calculation').onchange=()=>{
+  save();change({calculation:$('calculation').value},true);
 };
 for(const k of ['range','project','model','from','to'])$(k).onchange=()=>{
   if(k==='project'){

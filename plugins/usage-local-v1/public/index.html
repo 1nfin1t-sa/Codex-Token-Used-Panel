@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-ui-version="3.0.0" data-ui-build="1"><head>
+<html lang="en" data-ui-version="3.1.0" data-ui-build="1"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark"><title>Local Token Usage</title>
 <link rel="stylesheet" href="/style.css">
@@ -29,6 +29,7 @@
   </div>
   <select id="speedMode" aria-label="Speed mode" aria-describedby="speedHint" autocomplete="off"><option value="latest" selected>Latest request</option><option value="ten">Last 10 requests</option><option value="filtered">Filtered average</option></select>
  </section>
+ <p id="sampleAge" class="hint" hidden></p>
  <p id="speedHint" class="sr-only"></p>
  <div id="summary"></div>
  <details id="history">
@@ -44,8 +45,14 @@
  <header><h2 id="aboutTitle">Settings and help</h2><span class="spacer"></span><button id="close" aria-label="Close" class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
  <label class="pick"><span>Appearance</span><select id="theme"><option value="auto">Follow Codex</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
  <p id="themeNote"></p>
+ <label class="pick"><span>Generation speed calculation</span><select id="calculation"><option value="hybrid">Hybrid (Recommended)</option><option value="legacy">Legacy S3</option></select></label>
+ <p id="engineNote"></p>
  <h3>Project on open</h3>
  <p id="projectNote"></p>
+ <h3>Speed details</h3>
+ <p id="samples"></p><p id="coverage"></p><p id="methods"></p><p id="reasons"></p>
+ <h3>Completed turns</h3>
+ <p id="turnSpeed"></p>
  <h3>What counts</h3>
  <p>Choose All projects to include every local conversation that matches your date and model filters, including archived conversations. Select one project to limit usage to conversations started in that directory. A short code distinguishes folders with the same name. Unknown or conflicting directories appear only in All projects.</p>
  <p>Dates use your local calendar. Undated requests appear only in All dates. Expand a turn to see every request in it, including those outside the date or model filter. Requests without a reliable turn ID are listed separately.</p>
@@ -53,11 +60,10 @@
  <p>Input includes cached tokens. The cache hit rate is cached input divided by total input. Output includes reasoning tokens. Non-reasoning output can include tool calls. Only token counts are shown for reasoning.</p>
  <p>Each request counts once. Older logs may use the last recorded request usage. Totals come from the original records. Missing values appear as N/A.</p>
  <h3>Output tokens/s</h3>
- <p id="samples"></p><p id="coverage"></p>
  <p><b>Latest request</b> uses the newest eligible request across the selected date, model and project. It can come from a different conversation or subagent. This is a completed sample, not a live stream.</p>
  <p><b>Last 10 requests</b> uses up to ten eligible requests. <b>Filtered average</b> includes all eligible requests, across all history pages. Both divide total eligible output by total generation time. Parallel requests contribute their own durations.</p>
- <p><b>Estimated generation speed</b> includes reasoning and tool-call tokens. Local timing starts at turn start plus time to first token (TTFT), the first output event Codex observed. It ends near the last recorded output of that first request, before tool execution. Buffering, hidden work and event timing can affect this estimate.</p>
- <p>Later requests lack their own TTFT. We also skip uncertain boundaries, overlapping tools, stopped turns and unreliable clocks. Pending waits for turn completion. N/A means no eligible timing. A small sample may not represent your other requests.</p>
+ <p><b>Hybrid</b> keeps the first request’s TTFT-corrected estimate (S3) when available. Otherwise it uses the union of matched reasoning and assistant message intervals (S6). Overlaps count once. S6 excludes gaps and requests with missing tool-call generation intervals. It does not subtract TTFT again.</p>
+ <p>Local timing can include buffering. Pending waits for more evidence. N/A means no eligible timing. A small sample may not represent other requests. Turn estimates require complete coverage and never count as request samples.</p>
  <p>Turn TTFT counts once per matching turn. Request throughput uses the previous timing window including the initial wait, up to ten minutes. Message rate uses only the latest timed assistant item in a turn. Both are separate diagnostics.</p>
  <h3>Local index</h3>
  <p id="diagnostics"></p><p id="lag"></p>

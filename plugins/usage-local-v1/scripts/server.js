@@ -16,7 +16,7 @@ const tools=[
   tool('open_usage_panel','Local Token Usage','Open the local usage panel without sending a chat message.',empty,
     {ui:{resourceUri:resource,visibility:['app']},'openai/ui':{entrypoints:[{type:'thread'},{type:'global'}]}}),
   tool('read_usage_view','Refresh local usage','Update the local SQLite index from read-only usage logs and return a private view to this panel.',{...empty,properties:{
-    ...Object.fromEntries(['range','from','to','model','thread','project','open'].map(k=>[k,{type:'string',maxLength:128}])),
+    ...Object.fromEntries(['range','from','to','model','thread','project','open','calculation'].map(k=>[k,{type:'string',maxLength:128}])),
     page:{type:'integer'},sub:{type:'integer'},frame:{type:'string',maxLength:32}
   }},{ui:{visibility:['app']}})];
 function html(){
@@ -53,6 +53,7 @@ function request(params){
     const field=fields[k];
     if(field.type==='integer'?!Number.isSafeInteger(v)||v<0||v>2147483647:typeof v!=='string'||v.length>field.maxLength)throw Error('invalid');
   }
+  if(args.calculation&&!['hybrid','legacy','s6'].includes(args.calculation))throw Error('invalid');
   const {frame,...filters}=args;
   return {args:filters,thread:panelThread(params._meta)};
 }
