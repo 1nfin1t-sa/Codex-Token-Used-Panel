@@ -54,7 +54,7 @@ function resetTiming(s,ms,basis) {
 function initial(file) {
   return {line:0,thread:alias(fileSessionId(file)),header:false,turn:null,model:null,bad:0,inherited:0,excluded:0};
 }
-function consume(s,row,emit,finish) {
+function consume(s,row,emit,finish,observe) {
   const p=row?.payload;
   if(!p || typeof p!=='object')return;
   const ms=timestampMs(row.timestamp), event=row.type==='event_msg'?p.type:null;
@@ -74,6 +74,7 @@ function consume(s,row,emit,finish) {
     if(ledger||counter)s.inherited++;
     return;
   }
+  if(!ledger&&!counter)observe?.(s,row,ms,event);
   if(event==='task_started') {
     const nextTurn=alias(p.turn_id);
     if(!nextTurn||nextTurn!==s.turn)s.model=null;
@@ -119,13 +120,36 @@ function consume(s,row,emit,finish) {
       ms,source:ledger?'token_usage_record':'token_count',duration,basis:duration?s.basis:null,
       ...u,issues:warnings(u,ms)};
     // Record legacy counters separately so a later ledger can supersede them even across restarts.
+    if(ledger)observe?.(s,row,ms,event,r);
     if(emit(r)&&!mirror) resetTiming(s,null,null);
   }
 }
 
+// Ignore nested item bodies. Only decode the type and identifier at the
+// start of an item and the enclosing event's timing fields. Escaped quotes
+// and braces in content must never become fake timing fields.
+function metadataRow(buf){
+  const prefix=buf.toString('utf8',0,Math.min(1024,buf.length));
+  const found=/"item"\s*:\s*\{/.exec(prefix);
+  if(!found)return JSON.parse(buf.toString('utf8'));
+  const first=Buffer.byteLength(prefix.slice(0,found.index+found[0].length));
+  let depth=1,inString=false,stop=first;
+  for(;stop<buf.length&&depth;stop++){
+    const byte=buf[stop];
+    if(inString&&byte===92){stop++;continue;}
+    if(byte===34)inString=!inString;
+    else if(!inString){if(byte===123)depth++;if(byte===125)depth--;}
+  }
+  if(depth)throw Error('item');
+  const head=prefix.slice(found.index+found[0].length);
+  const props=head.match(/^\s*(?:(?:"(?:type|id)"\s*:\s*"[\w.-]+"\s*,?\s*)){1,2}/)?.[0]||'';
+  const meta=props.replace(/,\s*$/,'');
+  return JSON.parse(buf.toString('utf8',0,first)+meta+'}'+buf.toString('utf8',stop));
+}
+
 // Read only complete JSONL lines. Keep the unfinished suffix on disk, not in the DB.
 // Discard oversized base64/tool payloads without building giant strings.
-function parseTail(file,from,until,s,emit,finish) {
+function parseTail(file,from,until,s,emit,finish,observe,clocksOnly=false) {
   const fd=fs.openSync(file,'r'), buf=Buffer.alloc(256*1024);
   let pos=from,committed=from,pieces=[],bytes=0;
   try {
@@ -140,18 +164,24 @@ function parseTail(file,from,until,s,emit,finish) {
         else if(!pieces.length)pieces.push(Buffer.from(buf.subarray(a,Math.min(a+1024,b))));
         if(complete){
           s.line++;
-          const prefix=pieces[0]?.toString('utf8',0,256) || '';
+          const prefix=(pieces[0]?.length>=256?pieces[0]:Buffer.concat(pieces.slice(0,2))).toString('utf8',0,256);
           const skip=/"type"\s*:\s*"(?:response_item|event_msg)".*?"payload"\s*:\s*\{\s*"type"\s*:\s*"(?:function_call_output|custom_tool_call_output|function_call|custom_tool_call|reasoning|user_message|agent_message|exec_command_end|exec_command_begin)"/.test(prefix);
-          if(skip) {
+          const envelope=/"type"\s*:\s*"([a-z_]+)"/.exec(prefix)?.[1];
+          if(clocksOnly&&envelope==='compacted'){
+            if(s.clock&&!s.clock.sealed)s.clock.unsafe=true;
+          } else if(clocksOnly&&envelope==='response_item'&&!skip&&/"payload"\s*:\s*\{\s*"type"\s*:\s*"message"/.test(prefix)){
+            consume(s,{timestamp:prefix.match(/"timestamp"\s*:\s*"([^"]+)"/)?.[1],type:envelope,payload:{type:'message',role:prefix.match(/"role"\s*:\s*"(\w+)"/)?.[1]}},emit,finish,observe);
+          } else if(skip) {
             const [kind,item]=Array.from(prefix.matchAll(/"type"\s*:\s*"([a-z_]+)"/g),x=>x[1]);
-            consume(s,{timestamp:prefix.match(/"timestamp"\s*:\s*"([^"]+)"/)?.[1],type:kind,payload:{type:item}},emit,finish);
+            consume(s,{timestamp:prefix.match(/"timestamp"\s*:\s*"([^"]+)"/)?.[1],type:kind,payload:{type:item}},emit,finish,observe);
           } else if(bytes>4*1024*1024){
             if(!prefix.includes('"response_item"') && !prefix.includes('"compacted"'))s.bad++;
+            if(s.clock&&!s.clock.sealed)s.clockBad=true;
             resetTiming(s,null,null);
           } else if(bytes) {
             let row;
-            try {row=JSON.parse(Buffer.concat(pieces).toString('utf8'));} catch {s.bad++;resetTiming(s,null,null);}
-            if(row)consume(s,row,emit,finish);
+            try {const buf=Buffer.concat(pieces);row=envelope==='event_msg'&&prefix.includes('"item_completed"')?metadataRow(buf):JSON.parse(buf.toString('utf8'));} catch {s.bad++;if(s.clock&&!s.clock.sealed)s.clockBad=true;resetTiming(s,null,null);}
+            if(row)consume(s,row,emit,finish,observe);
           }
           committed=pos+b+1;pieces=[];bytes=0;
         }

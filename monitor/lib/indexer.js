@@ -1,6 +1,7 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path');
 const {DatabaseSync}=require('node:sqlite');
+const {initClocks,clockWriter,CLOCK_VERSION}=require('./metrics');
 const {header}=require('./project');
 const {initial,hash,walkFiles,parseTail,fields,SESSION_PARSER_VERSION}=require('./session-parser');
 const columns=['id','pair','thread','turn','model','ms','source','duration','basis',...fields,'issues'];
@@ -28,6 +29,7 @@ function openIndex(file) {
     'CREATE TABLE IF NOT EXISTS records AS SELECT '+columns.join(',')+',indexed FROM events WHERE 0;'+
     'CREATE UNIQUE INDEX IF NOT EXISTS uniqueRecord ON records(id); CREATE INDEX IF NOT EXISTS d ON records(ms);'+
     'CREATE INDEX IF NOT EXISTS t ON records(thread,turn);');
+  initClocks(db);
   return db;
 }
 function signature(file,end) {
@@ -46,7 +48,13 @@ function indexer(db,home) {
   const meta=q('INSERT OR REPLACE INTO info VALUES(?,?)');
   const remember=q('INSERT OR IGNORE INTO mirrors VALUES(?,?)');
   const mirrored=q('SELECT 1 FROM mirrors WHERE pair=? LIMIT 1');
-  const remove=['cursors','events','ends','mirrors','scopes'].map(t=>q('DELETE FROM '+t+' WHERE file=?'));
+  const resetClock=['clockTurns','clockItems','clockRequests'].map(t=>q('DELETE FROM '+t+' WHERE file=?'));
+  const remove=[...resetClock,...['cursors','events','ends','mirrors','scopes'].map(t=>q('DELETE FROM '+t+' WHERE file=?'))];
+  const writer=clockWriter(db);
+  const staleClock=prev=>{
+    const s=JSON.parse(prev.state);
+    return s.clockV!==CLOCK_VERSION||s.clockOffset!==prev.offset;
+  };
   const scope=q('INSERT OR REPLACE INTO scopes VALUES(?,?,?,?)');
   const hasScope=q('SELECT 1 FROM scopes WHERE file=?');
   function mapFile(key,f,end,thread){
@@ -103,6 +111,7 @@ function indexer(db,home) {
         const st=fs.lstatSync(f);if(!st.isFile()||st.isSymbolicLink()){errors++;continue;}
         const prev=old.get(key);
         if(!prev||st.size!==prev.size||st.mtimeMs!==prev.stamp)candidates.push({key,f,st,prev});
+        else if(full&&staleClock(prev))candidates.push({key,f,st,prev,backfill:true});
         else if(full&&!hasScope.get(key))migration.push({key,f,prev});
       }catch{dirty=true;errors++;}
     }
@@ -118,12 +127,22 @@ function indexer(db,home) {
     db.exec('BEGIN IMMEDIATE');
     try{
       for(const {key,f,prev} of migration)mapFile(key,f,prev.offset,JSON.parse(prev.state).thread);
-      for(const {key,f,st,prev} of candidates){
+      let reanalyzed=0,migrationBytes=0;
+      for(const {key,f,st,prev,backfill} of candidates){
         db.exec('SAVEPOINT singleFile');
         try {
-          const append=prev && prev.size<st.size && prev.offset<=st.size && signature(f,prev.offset)===prev.signature;
+          const append=prev && (backfill||prev.size<st.size) && prev.offset<=st.size && signature(f,prev.offset)===prev.signature;
           const state=append?JSON.parse(prev.state):initial(f), start=append?prev.offset:0;
           if(prev&&!append){rebuild=true;for(const stmt of remove)stmt.run(key);}
+          const clock=writer(key);
+          if(append&&staleClock(prev)){
+            // One historical pass, no insert/replace of usage, IDs or legacy timing.
+            for(const stmt of resetClock)stmt.run(key);
+            const t=initial(f);
+            if(parseTail(f,0,start,t,()=>false,()=>{},clock.observe,true)!==start||t.thread!==state.thread)throw Error('clock cursor');
+            state.clock=t.clock;state.clockBad=t.clockBad;
+            reanalyzed++;migrationBytes+=start;
+          }
           const offset=parseTail(f,start,st.size,state,r=>{
             // Save only the hash of a mirrored cumulative UI snapshot. Hours
             // later the same counter can be replayed under a different turn.
@@ -135,7 +154,9 @@ function indexer(db,home) {
             const inserted=add.run(key,...columns.map(c=>r[c]??null),Date.now()).changes;
             if(inserted)modified.add(r.thread);
             return inserted && (r.source==='token_usage_record'||!seen.get(key,r.thread,r.turn));
-          },(thread,turn,status)=>end.run(key,thread,turn,status));
+          },(thread,turn,status)=>end.run(key,thread,turn,status),clock.observe);
+          clock.flush();
+          state.clockV=CLOCK_VERSION;state.clockOffset=offset;
           if(prev&&!append&&(!offset||state.bad>0&&!state.header))throw Error('incomplete replacement');
           if(!append||!prev.offset||!hasScope.get(key))mapFile(key,f,offset,state.thread);
           save.run(key,offset,st.mtimeMs,st.size,signature(f,offset),JSON.stringify(state));
@@ -159,8 +180,11 @@ function indexer(db,home) {
         meta.run('sample',JSON.stringify({after:previous.startCheck,through:Date.now()}));
       }
       const states=q('SELECT state FROM cursors').all().map(x=>JSON.parse(x.state));
+      const clockPending=states.filter(s=>s.clockV!==CLOCK_VERSION).length;
+      if(!clockPending&&!errors&&(!lastStatus||changed))meta.run('clockVersion',String(CLOCK_VERSION));
+      if(reanalyzed)meta.run('clockMigration',JSON.stringify({reanalyzed,migrationBytes,elapsed:Date.now()-now}));
       const sum=k=>states.reduce((n,s)=>n+s[k],0);
-      const status={startCheck,checked:Date.now(),files:known.size,errors:errors+(!known.size&&states.length?1:0),bad:sum('bad'),
+      const status={startCheck,clockPending,checked:Date.now(),files:known.size,errors:errors+(!known.size&&states.length?1:0),bad:sum('bad'),
         excluded:sum('excluded'),inherited:sum('inherited'),elapsed:Date.now()-now};
       if(changed||migration.length||!lastStatus||status.errors!==lastStatus.errors)meta.run('status',JSON.stringify(status));
       db.exec('COMMIT');lastStatus=status;

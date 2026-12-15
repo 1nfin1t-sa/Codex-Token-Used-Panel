@@ -50,7 +50,7 @@ async function serve({home=process.env.CODEX_HOME||path.join(os.homedir(),'.code
     if(!/^\/(?!\/)/.test(req.url)||req.url.includes('\\')||req.url.length>1800)return send(400,{error:'path'});
     try{
       const url=new URL(req.url,origin);
-      if(url.pathname==='/api/health')return send(200,{name:'CodexUsageMonitor',instance,ready:isReady(),checked,version});
+      if(url.pathname==='/api/health')return send(200,{name:'CodexUsageMonitor',instance,ready:isReady(),checked,version,speedVersion:'2.1.0'});
       if(url.pathname==='/api/data'){
         if(h['x-usage-client']!=='local')return send(403,{error:'client'});
         const body=snapshot(Object.fromEntries(url.searchParams));

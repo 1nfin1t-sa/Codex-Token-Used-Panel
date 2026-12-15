@@ -37,6 +37,56 @@ function range(p,now=new Date()){
   b.setDate(b.getDate()+1);
   return [+a,+b];
 }
+// Stream projected timing columns on the local side. Never serialize the
+// request list to the panel. LIMIT applies to history only, after this step.
+const speedJoin=' LEFT JOIN clockRequests c ON c.rowid=(SELECT rowid FROM clockRequests x '+
+  'WHERE x.id=r.id AND x.thread=r.thread AND x.turn=r.turn AND x.at IS r.ms AND x.output IS r.output_tokens '+
+  "AND r.source='token_usage_record' ORDER BY x.file LIMIT 1)";
+const speedOrder=' ORDER BY r.ms DESC,r.thread DESC,c.file DESC,c.ord DESC,r.id DESC';
+function speedStats(rows,waits=[]){
+  const bucket=()=>({n:0,tokens:0,ms:0,newest:null,oldest:null,skipped:0,reasons:{},sources:{},tps:null});
+  const latest=bucket(),ten=bucket(),filtered=bucket();
+  const inc=(o,k)=>{o[k]=(o[k]||0)+1;};
+  let n=0,totalOutput=0;
+  for(const r of rows){
+    n++;
+    if(r.output_tokens>=0)totalOutput+=r.output_tokens;
+    const ok=r.ms!=null&&r.msGen>0&&r.output_tokens>1&&!r.reason&&r.kind;
+    function include(b){
+      if(!ok){inc(b.reasons,r.reason||'No matching timing');b.skipped++;return;}
+      b.newest??=r.ms;b.oldest=r.ms;inc(b.sources,r.kind);
+      b.n++;b.tokens+=r.output_tokens;b.ms+=r.msGen;
+    }
+    if(!latest.n){
+      include(latest);
+      if(latest.n)latest.model=r.model;
+    }
+    if(ten.n<10)include(ten);
+    include(filtered);
+  }
+  for(const b of [latest,ten,filtered]){
+    b.quality=b.n?'estimated':b.reasons.Pending?'pending':'unavailable';
+    if(b.n&&Number.isSafeInteger(b.tokens)&&Number.isSafeInteger(b.ms))b.tps=outputTps(b.tokens,b.ms);
+  }
+  const sample=waits.slice().sort((a,b)=>a-b),k=sample.length;
+  const ttft={n:k,mean:k?sample.reduce((a,b)=>a+b,0)/k:null,median:k?(sample[(k-1)>>1]+sample[k>>1])/2:null};
+  return {version:'2.1.0',latest,ten,filtered,ttft,n,totalOutput};
+}
+function speeds(db,where,args){
+  const base='SELECT id,thread,turn,ms,source,model,output_tokens'+where;
+  const rows=db.prepare('SELECT r.ms,r.model,r.output_tokens,c.msGen,c.reason,c.kind FROM ('+base+') r'+speedJoin+speedOrder);
+  // A turn contributes once, independently of how many requests matched.
+  const waits=db.prepare('SELECT MIN(t.validWait) wait FROM (SELECT DISTINCT thread,turn'+where+
+    ' AND turn IS NOT NULL) r JOIN clockTurns t USING(thread,turn) WHERE t.validWait IS NOT NULL '+
+    'GROUP BY r.thread,r.turn HAVING COUNT(DISTINCT t.validWait)=1').all(...args).map(r=>r.wait);
+  return speedStats(rows.iterate(...args),waits);
+}
+function requestSpeed(r){
+  const ok=r.msGen>0&&r.output_tokens>1&&r.kind&&!r.reason;
+  return {tps:ok?outputTps(r.output_tokens,r.msGen):null,ms:ok?r.msGen:null,
+    source:ok?r.kind:null,quality:ok?'estimated':r.reason==='Pending'?'pending':'unavailable',
+    reason:ok?null:r.reason||'No matching timing'};
+}
 function query(db,p={},now=new Date(),{listThreads=true}={}){
   const time=range(p,now),args=[],conditions=['1'];
   if(time){conditions.push('ms>=? AND ms<?');args.push(...time);}
@@ -55,6 +105,8 @@ function query(db,p={},now=new Date(),{listThreads=true}={}){
   const info=Object.fromEntries(all('SELECT key,value FROM info').map(r=>[r.key,r.value]));
   const status=JSON.parse(info.status||'{}');
   const sample=JSON.parse(info.sample||'null');
+  const speed=speeds(db,where,args);
+  speed.analyzing=!info.clockVersion||!!status.clockPending;
   // Page zero is the compact view (number for MCP, string for HTTP).
   // Skip grouping, request lookups and the list of IDs while history is closed.
   const compact=p.page===0||p.page==='0';
@@ -74,13 +126,21 @@ function query(db,p={},now=new Date(),{listThreads=true}={}){
       const params=entry.turn?[entry.thread,entry.turn]:values;
       const total=calculate(one('SELECT '+aggregate+details,...params));
       const sub=Math.min(Math.max(1,+p.sub|0),Math.ceil(total.n/30)||1);
-      const items=all('SELECT *'+details+' ORDER BY ms DESC,id LIMIT 30 OFFSET ?',...params,(sub-1)*30).map(r=>{
-        const {pair,...item}=r;return calculate({...item,id:item.id.slice(0,12)});
+      const items=all('SELECT r.*,c.msGen,c.kind,c.reason FROM (SELECT *'+details+') r'+speedJoin+speedOrder+
+        ' LIMIT 30 OFFSET ?',...params,(sub-1)*30).map(r=>{
+        const {pair,msGen,kind,reason,...item}=r;
+        return calculate({...item,id:item.id.slice(0,12),speed:requestSpeed(r)});
       });
+      const timing=speeds(db,details,params);
+      total.speed=timing.filtered;
+      total.turnTTFT=timing.ttft.median;
+      const message=entry.turn?one("SELECT tokens,stop-begin ms FROM clockItems WHERE thread=? AND turn=? AND type='AgentMessage' "+
+        'AND tokens>1 AND stop-begin>100 ORDER BY stop DESC,item LIMIT 1',entry.thread,entry.turn):null;
+      if(message)total.message={...message,tps:outputTps(message.tokens,message.ms)};
       detail={...entry,key:p.open,items,total,sub};
     }
   }
-  return {status,time,page,limit,groups,detail,count,revision:info.revision,sample,
+  return {status,speed,time,page,limit,groups,detail,count,revision:info.revision,sample,
     timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,
     summary:calculate(one('SELECT '+aggregate+where,...args)),
     undated:one('SELECT COUNT(*) n FROM records WHERE ms IS NULL').n,
@@ -91,4 +151,4 @@ function query(db,p={},now=new Date(),{listThreads=true}={}){
       '(SELECT 1 FROM records r WHERE d.thread=r.thread) ORDER BY latest DESC,thread',...Array(4).fill(p.project||null)),
     models:all('SELECT DISTINCT model FROM records WHERE model IS NOT NULL ORDER BY model').map(r=>r.model)};
 }
-module.exports={query,range,calculate};
+module.exports={query,range,calculate,speedStats};

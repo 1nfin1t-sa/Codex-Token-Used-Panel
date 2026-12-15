@@ -110,3 +110,24 @@ dialog header{margin:0 0 10px}
 @media(max-width:330px){#dates{grid-template-columns:1fr}#filters{grid-template-columns:minmax(116px,.9fr) minmax(0,1.1fr)}.stats{gap:9px}.stats span{font-size:12px}.row{grid-template-columns:1fr 16px}.row b{grid-row:2;text-align:left;max-width:none}.chev{grid-row:1;grid-column:2}}
 @media(max-width:268px){#filters,.stats{grid-template-columns:minmax(0,1fr)}.breakdown{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+/* The select stays mounted during every refresh, including empty states. */
+#overview{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) minmax(165px,1fr);row-gap:2px}
+#overview>div{min-width:0}
+#speedMode{grid-column:3;max-width:210px;margin-top:2px;min-height:30px;padding-block:4px}
+#speedInfo{border-radius:5px;cursor:help}
+#speedInfo strong{display:flex;align-items:baseline;gap:5px;flex-wrap:wrap}
+#estimate{font-size:var(--tiny);font-weight:400;letter-spacing:normal}
+.sr-only{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+#samples,#coverage{overflow-wrap:anywhere}
+#samples{color:var(--text)}
+@media(max-width:600px){
+ #overview{grid-template-columns:minmax(0,.9fr) minmax(160px,1.1fr)}
+ #speedMode{grid-column:2}
+ #overview .hero{margin-bottom:9px}
+}
+@media(max-width:355px){
+ #overview{grid-template-columns:minmax(0,1fr) minmax(0,1.15fr)}
+ #speedMode{grid-column:1/-1;max-width:none;margin-top:5px}
+ #speedInfo strong{gap:1px 4px}
+}
+@media(max-width:268px){#overview{grid-template-columns:minmax(0,1fr)}}

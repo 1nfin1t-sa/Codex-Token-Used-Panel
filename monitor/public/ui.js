@@ -21,7 +21,7 @@ if(['today','week','all'].includes(stored.range))$('range').value=stored.range;
 const esc=v=>String(v??'N/A').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const n=v=>v==null?'N/A':v.toLocaleString('en-US');
 const pct=v=>v==null?'N/A':(100*v).toFixed(1)+'%';
-const tps=v=>v==null?'N/A':v.toFixed(1);
+const tps=v=>!Number.isFinite(v)||v<=0?'N/A':v<.05?'<0.1':v.toFixed(1);
 const pad=v=>String(v).padStart(2,'0');
 const local=d=>[d.getFullYear(),pad(d.getMonth()+1),pad(d.getDate())].join('-');
 function when(ms,clock=false){
@@ -121,11 +121,59 @@ function bar(label,total,a,b,first,second){
     '<span class="eyebrow"><em></em>'+b+'</span><span class="num">'+n(second)+'</span></div>';
 }
 const itemsLabel=(count,what)=>n(count)+' '+what+(count===1?'':'s');
-const speedNote=s=>'Estimated from '+n(s.samples??0)+' of '+itemsLabel(s.n,'request')+' with local timing data.';
+const seconds=ms=>ms==null?'N/A':n(ms/1000)+' s';
+const describe=counts=>Object.entries(counts).map(([k,v])=>n(v)+' × '+k).join(', ');
+const mode=$('speedMode');
+mode.value='latest'; // Per document only. Do not persist, even in the date/theme preferences.
+let currentSpeed;
+function displaySpeed(){
+  const s=currentSpeed,b=s?.[mode.value];
+  const value=b?.tps!=null?tps(b.tps):b?.quality==='pending'?'Pending':'N/A';
+  if($('speedValue').textContent!==value)$('speedValue').textContent=value;
+  $('estimate').textContent=b?.tps!=null?'Estimated':'';
+  const list=[];
+  if(b){
+    const recent=mode.value==='latest';
+    const title=recent?'Latest eligible request':mode.value==='ten'?'Last 10 eligible requests':'All eligible requests';
+    list.push(title+' within the selected filters. '+itemsLabel(b.n,'sample')+'.');
+    if(b.n){
+      list.push((recent?when(b.newest)+' · '+(b.model||'Unknown model'):when(b.oldest)+' – '+when(b.newest))+'.');
+      list.push(n(b.tokens)+' output tokens / '+seconds(b.ms)+' = '+value+' tokens/s. Estimated with turn TTFT excluded.');
+      list.push('Local endpoints · '+describe(b.sources)+'.');
+    }
+    if(b.skipped){
+      list.push((recent&&b.n?'Skipped newer requests':'Skipped requests')+' · '+n(b.skipped)+' ('+describe(b.reasons)+').');
+      if(b.reasons.Pending)list.push(recent&&b.n?'Timing for a newer request is pending.':'Waiting for turn timing.');
+    }
+    if(!b.n&&!b.reasons.Pending)list.push('No eligible timing for these filters.');
+  }else list.push('No generation timing available.');
+  const hint=list.join(' ');
+  $('speedHint').textContent=$('samples').textContent=hint;
+  const brief=b?.skipped?' '+n(b.skipped)+(mode.value==='latest'&&b.n?' newer':'')+' skipped. See Settings and help for reasons.':'';
+  $('speedInfo').title=hint.length>340?list.slice(0,b?.n?3:1).join(' ')+brief:hint;
+}
+mode.onchange=displaySpeed;
+function speedSummary(s,a){
+  if(currentSpeed&&JSON.stringify(currentSpeed)===JSON.stringify(s))return;
+  currentSpeed=s;displaySpeed();
+  const coverage=x=>x==null?'N/A':(100*x).toFixed(2)+'%';
+  const t=s?.ttft;
+  $('coverage').textContent=!s?'':n(s.filtered.n)+' of '+itemsLabel(s.n,'request')+' eligible ('+
+    coverage(s.n?s.filtered.n/s.n:null)+'). Output coverage '+coverage(s.totalOutput?s.filtered.tokens/s.totalOutput:null)+
+    '. Turn TTFT · '+itemsLabel(t.n,'sample')+', mean '+seconds(t.n?Math.round(t.mean):null)+', median '+seconds(t.median)+
+    '. Request throughput including wait · '+tps(a.tps)+' tokens/s ('+itemsLabel(a.samples,'request')+').';
+}
 function metrics(s){
+  const b=s.speed;
   return '<div class="stats"><div class="hero"><span>Total tokens</span><strong>'+n(s.total_tokens)+'</strong></div>'+
-    '<div><span>Cache hit rate</span><strong>'+pct(s.rate)+'</strong></div><div title="'+esc(speedNote(s))+'"><span>Output tokens/s</span><strong>'+tps(s.tps)+'</strong></div></div>'+
-    '<div class="split">'+bar('Input tokens',s.input_tokens,'Cached input','Uncached input',s.cached_input_tokens,s.uncached)+
+    '<div><span>Cache hit rate</span><strong>'+pct(s.rate)+'</strong></div><div><span>Generation tokens/s</span><strong>'+
+    (b?.n?tps(b.tps)+' <span>Estimated</span>':b?.quality==='pending'?'Pending':'N/A')+'</strong></div></div>'+
+    '<p class="hint">Turn TTFT · '+seconds(s.turnTTFT)+' · '+n(b?.n??0)+' of '+itemsLabel(s.n,'request')+' eligible · '+seconds(b?.n?b.ms:null)+'</p>'+
+    (s.message?'<p class="hint">Latest timed message · '+n(s.message.tokens)+' content tokens / '+seconds(s.message.ms)+' = '+tps(s.message.tps)+' tokens/s (item only)</p>':'')+
+    breakdowns(s);
+}
+function breakdowns(s){
+  return '<div class="split">'+bar('Input tokens',s.input_tokens,'Cached input','Uncached input',s.cached_input_tokens,s.uncached)+
     bar('Output tokens',s.output_tokens,'Reasoning','Non-reasoning',s.reasoning_output_tokens,s.nonreason)+'</div>'+
     (s.warnings?'<p class="warn hint">'+itemsLabel(s.warnings,'request')+' with missing or inconsistent data. Totals use the recorded values.</p>':'');
 }
@@ -138,7 +186,9 @@ function request(r){
     ['Input tokens',n(r.input_tokens)],['Cached input',n(r.cached_input_tokens)],['Uncached input',n(r.uncached)],['Cache hit rate',pct(r.rate)],['Output tokens',n(r.output_tokens)],
     ['Reasoning',n(r.reasoning_output_tokens)],['Non-reasoning',n(r.nonreason)],['Recorded total',n(r.total_tokens)],
     ['Timing window',r.duration?({task_started:'Turn start',user_message:'User message',tool_output:'Tool result'}[r.basis]||'N/A')+' → '+(r.source==='token_count'?'Last output':'Usage event'):'N/A'],
-    ['Elapsed',r.duration?n(r.duration)+' ms':'N/A'],['Output tokens/s',tps(r.tps)]];
+    ['Request duration (legacy)',seconds(r.duration)],['Request throughput (incl. wait)',tps(r.tps)+' tokens/s'],
+    ['Generation duration',seconds(r.speed?.ms)],['Generation tokens/s',tps(r.speed?.tps)],
+    ['Timing quality',r.speed?.quality],['Timing source',r.speed?.source?'Turn TTFT to '+r.speed.source:r.speed?.reason]];
   return '<details data-id="'+esc(r.id)+'"><summary><span class="end">'+n(r.total_tokens)+' tokens</span>'+when(r.ms,true)+' · '+esc(r.model)+(r.issues?' ⚠':'')+
     '</summary>'+(r.issues?'<p class="warn">'+esc(issueText(r.issues))+'</p>':'')+'<dl>'+map.map(([k,v])=>'<dt>'+k+'</dt><dd>'+esc(v)+'</dd>').join('')+'</dl></details>';
 }
@@ -183,14 +233,18 @@ function render(v){
   $('last').textContent=s.checked?'Last checked '+when(s.checked):'';
   if(s.checked)$('last').dateTime=new Date(s.checked).toISOString();
   $('diagnostics').textContent=itemsLabel(s.files,'file')+' · '+itemsLabel(s.bad,'invalid event')+' · '+itemsLabel(s.errors,'read error')+' · '+n(s.inherited)+' inherited events skipped · '+n(s.excluded)+' without individual usage · '+n(v.undated)+' undated';
-  $('samples').textContent=a.n?speedNote(a):'';
+  if(v.speed?.analyzing)$('state').textContent='Analyzing historical timing…';
+  if(s.checked&&!v.speed)$('state').textContent='An earlier bridge is still connected. Reopen Codex after your work to enable speed estimates.';
   if(!s.checked)return;
   applyInitialProject(v);
   options('project',projectOptions(v.projects||[]));
   options('model',v.models.map(m=>[m,m]));
-  const sign=JSON.stringify([epoch,v.time,a,v.groups,v.detail?.key,v.detail?.sub,v.detail?.total,v.count]);
+  speedSummary(v.speed,a);
+  const sign=JSON.stringify([epoch,v.time,a,v.groups,v.detail,v.count]);
   if(prev===sign)return;prev=sign;
-  $('summary').innerHTML=a.n?metrics(a):'<p class="empty">No usage for these filters.</p>';
+  $('total').textContent=a.n?n(a.total_tokens):'0';
+  $('hit').textContent=pct(a.rate);
+  $('summary').innerHTML=a.n?breakdowns(a):'<p class="empty">No usage for these filters.</p>';
   if($('history').open&&v.count)renderHistory(v);
   if(v.sample&&v.sample.after>=openedAt&&a.indexed>=v.sample.after&&a.indexed<=v.sample.through&&
       a.n&&!document.hidden&&!stale&&monitor?.stamp!==v.sample.through){
@@ -251,7 +305,7 @@ async function refresh(){
 }
 function change(q,clear=false){
   p={...p,...q};epoch++;
-  if(clear){$('body').hidden=true;$('state').textContent='Loading…';}
+  if(clear){currentSpeed=null;displaySpeed();$('coverage').textContent='';$('body').hidden=true;$('state').textContent='Loading…';}
   refresh();
 }
 // The disclosure belongs to this panel only. Polls never change its open state.

@@ -233,7 +233,7 @@ async function deploy(){
   if(!update)snapshot(item,config,old);
   for(const [f,src] of Object.entries(sources))copy(src,within(root,f));
   save(join(root,'runtime.json'),{home});
-  const next={...p,id:v2,version:'2.0.0',upstream:'8c74ca639c7e391bc000feec8377f3a6c55120ee'};
+  const next={...p,id:v2,version:'2.0.0',panel:'2.1.0',speedIndex:1,upstream:'8c74ca639c7e391bc000feec8377f3a6c55120ee'};
   verify(next);
   if(!update)configChange('apply',config);
   for(const f of Object.keys(cacheOf(next.files)))copy(within(root,join('cache',f)),within(cache,f));
@@ -243,7 +243,7 @@ async function deploy(){
   save(receipt,next);
   if(!paused)drop(data,'paused');
   drop(data,'maintenance');
-  console.log('Installed 2.0.0. Previous database retained. Managed components:',Object.keys(next.files).length);
+  console.log('Installed panel 2.1.0 (runtime protocol 2.0.0). Previous database retained. Managed components:',Object.keys(next.files).length);
 }
 function verifyRemoval(mode){
   const item=installed();check(item.id===v2,'Expected V2');

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-ui-version="2.0.2" data-ui-build="1"><head>
+<html lang="en" data-ui-version="2.1.0" data-ui-build="1"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark"><title>Local Token Usage</title>
 <link rel="stylesheet" href="/style.css">
@@ -20,6 +20,16 @@
 <p id="state" role="status">Reading local usage…</p>
 <button id="retry" hidden>Reconnect</button>
 <div id="body" hidden>
+ <section class="stats" id="overview" aria-label="Usage">
+  <div class="hero"><span>Total tokens</span><strong id="total"></strong></div>
+  <div><span>Cache hit rate</span><strong id="hit"></strong></div>
+  <div class="speed" id="speedInfo" aria-describedby="speedHint" tabindex="0">
+   <span>Output tokens/s</span>
+   <strong><output id="speedValue" for="speedMode" aria-live="polite">N/A</output><span id="estimate"></span></strong>
+  </div>
+  <select id="speedMode" aria-label="Speed mode" aria-describedby="speedHint" autocomplete="off"><option value="latest" selected>Latest request</option><option value="ten">Last 10 requests</option><option value="filtered">Filtered average</option></select>
+ </section>
+ <p id="speedHint" class="sr-only"></p>
  <div id="summary"></div>
  <details id="history">
   <summary><span>Turn history</span><span class="spacer"></span><svg class="chev" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></summary>
@@ -42,9 +52,13 @@
  <h3>Token counts</h3>
  <p>Input includes cached tokens. The cache hit rate is cached input divided by total input. Output includes reasoning tokens. Non-reasoning output can include tool calls. Only token counts are shown for reasoning.</p>
  <p>Each request counts once. Older logs may use the last recorded request usage. Totals come from the original records. Missing values appear as N/A.</p>
- <h3>Output speed</h3>
- <p>Output tokens per second is an estimate from local logs. It divides output by elapsed time for requests with usable timing. The interval starts at the turn, user message or tool result and ends at the usage event or last recorded output. It includes time to first token and excludes identifiable tool runs and intervals over 10 minutes.</p>
- <p id="samples"></p>
+ <h3>Output tokens/s</h3>
+ <p id="samples"></p><p id="coverage"></p>
+ <p><b>Latest request</b> uses the newest eligible request across the selected date, model and project. It can come from a different conversation or subagent. This is a completed sample, not a live stream.</p>
+ <p><b>Last 10 requests</b> uses up to ten eligible requests. <b>Filtered average</b> includes all eligible requests, across all history pages. Both divide total eligible output by total generation time. Parallel requests contribute their own durations.</p>
+ <p><b>Estimated generation speed</b> includes reasoning and tool-call tokens. Local timing starts at turn start plus time to first token (TTFT), the first output event Codex observed. It ends near the last recorded output of that first request, before tool execution. Buffering, hidden work and event timing can affect this estimate.</p>
+ <p>Later requests lack their own TTFT. We also skip uncertain boundaries, overlapping tools, stopped turns and unreliable clocks. Pending waits for turn completion. N/A means no eligible timing. A small sample may not represent your other requests.</p>
+ <p>Turn TTFT counts once per matching turn. Request throughput uses the previous timing window including the initial wait, up to ten minutes. Message rate uses only the latest timed assistant item in a turn. Both are separate diagnostics.</p>
  <h3>Local index</h3>
  <p id="diagnostics"></p><p id="lag"></p>
  <h3>Local Token Usage</h3><p>Panel <span id="revision"></span> · Based on falyx6851-byte/codex-monitor 0.6.4 (MIT). This independent local tool does not measure billing or subscription limits.</p>

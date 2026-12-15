@@ -1,23 +1,23 @@
-# Codex Token Used Panel v2.0.2 — Select the current project from the conversation
+# Codex Token Used Panel v2.1.0 — Request speed and turn timing
 
-**Historical source release · 2.0.2 · Build 1**  
+**Historical source release · 2.1.0 · Build 1**  
 Original completion 2026-12-13. This archive was published later to preserve the project history. For a supported installation use the [latest stable release](https://github.com/1nfin1t-sa/Codex-Token-Used-Panel/releases/latest).
 
 ## Overview
 
-The panel can open on the project associated with the active local conversation.
+This release adds local generation speed estimates and explains when timing is missing.
 
 ## What’s new
 
-The bridge uses the host thread identifier to look up a unique match for the initial working directory. Project choice stays editable, including All projects.
+S3 uses the first request and time to first token. The panel can show the latest eligible request, recent requests or the filtered average. Turn details also distinguish message timing and overall throughput.
 
 ## Improvements and accuracy
 
-Opening a panel previously required selecting a project even when its thread was known. A missing or ambiguous match now keeps the wider view. An explicit selection survives refreshes in that panel.
+The estimator subtracts the wait for the first token and rejects windows shorter than 200 ms. Separating turn time from generation time keeps tool waits from masquerading as first-request model speed.
 
 ## Compatibility and known limitations
 
-Automatic selection depends on host metadata and an indexed session. Changing the current directory later does not redefine the initial project. This is still the Windows service architecture.
+Requests without credible timing can contribute usage without contributing a speed sample. This Windows release predates the hybrid estimator and compressed input support.
 
 ## Privacy and security
 
@@ -31,6 +31,6 @@ Keep this archive for inspection. Use the [current installation guide](https://g
 
 The original Windows monitor sources include the C# launcher, Node service, bridge, maintenance scripts and UI. The registration examples use portable placeholders for machine-specific locations. The service and manifest version stays at 2.0.0 across this line. The release number identifies the panel revision. No executable, installation state or host setup is bundled. The scripts expect a managed legacy installation and should not be run from this archive.
 
-[Browse v2.0.2](https://github.com/1nfin1t-sa/Codex-Token-Used-Panel/tree/v2.0.2) · [ZIP](https://github.com/1nfin1t-sa/Codex-Token-Used-Panel/archive/refs/tags/v2.0.2.zip) · [tar.gz](https://github.com/1nfin1t-sa/Codex-Token-Used-Panel/archive/refs/tags/v2.0.2.tar.gz)
+[Browse v2.1.0](https://github.com/1nfin1t-sa/Codex-Token-Used-Panel/tree/v2.1.0) · [ZIP](https://github.com/1nfin1t-sa/Codex-Token-Used-Panel/archive/refs/tags/v2.1.0.zip) · [tar.gz](https://github.com/1nfin1t-sa/Codex-Token-Used-Panel/archive/refs/tags/v2.1.0.tar.gz)
 
 [MIT license](LICENSE) · [Attribution](THIRD_PARTY_NOTICES.md)
