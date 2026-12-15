@@ -12,8 +12,9 @@ const visible=`(e.source='token_usage_record' OR (
  AND NOT EXISTS(SELECT 1 FROM events l WHERE l.thread=e.thread AND l.turn=e.turn AND l.source='token_usage_record')
  AND NOT EXISTS(SELECT 1 FROM events l INDEXED BY byPair WHERE l.pair=e.pair AND l.source='token_usage_record')
  AND (e.turn IS NOT NULL OR NOT EXISTS(SELECT 1 FROM events l WHERE l.thread=e.thread AND l.source='token_usage_record' AND l.ms IS e.ms AND l.total_tokens IS e.total_tokens))))`;
-function openIndex(file) {
-  const db=new DatabaseSync(file,{timeout:5000});
+function openIndex(file,timeout=5000) {
+  const db=new DatabaseSync(file,{timeout});
+  try {
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;');
   db.exec('CREATE TABLE IF NOT EXISTS cursors (file TEXT PRIMARY KEY,offset INT,stamp REAL,size INT,signature TEXT,state TEXT);'+
     'CREATE TABLE IF NOT EXISTS events (file TEXT, id TEXT, pair TEXT, thread TEXT, turn TEXT, model TEXT, ms INT, source TEXT, duration INT, basis TEXT,'+
@@ -31,6 +32,7 @@ function openIndex(file) {
     'CREATE INDEX IF NOT EXISTS t ON records(thread,turn);');
   initClocks(db);
   return db;
+  } catch (e) {db.close();throw e;}
 }
 function signature(file,end) {
   const fd=fs.openSync(file,'r'),len=Math.min(512,end),b=Buffer.alloc(len*2);
@@ -72,8 +74,29 @@ function indexer(db,home) {
   const resetDelta=q('DELETE FROM delta');
   const clear=q('DELETE FROM records WHERE thread=? AND NOT EXISTS (SELECT 1 FROM delta d WHERE d.id=records.id AND d.source=records.source)');
   const commitDelta=q('INSERT OR IGNORE INTO records SELECT * FROM delta d WHERE NOT EXISTS (SELECT 1 FROM records r WHERE r.id=d.id)');
-  let known=new Map(),watchers=[],dirty=true,lastScan=0,failed=0,lastStatus=null;
+  let known=new Map(),dirty=true,lastScan=0,failed=0,lastStatus=null,watching=false;
+  const watchers=new Map(),rootIds=new Map();
   const touched=new Set();
+  const watchKey=f=>process.platform==='win32'?f.toLowerCase():f;
+  // A missing tree is not evidence of deletion. Retain the committed rows
+  // unless the same source is already indexed under a new archive path.
+  let missing=[];
+  const missingFiles=()=>q('SELECT file,offset,signature FROM cursors').all().filter(x=>!known.has(x.file));
+  function relocated(item){
+    if(!item.offset)return false;
+    const copies=q('SELECT file FROM cursors WHERE offset=? AND file<>? AND signature=?').all(item.offset,item.file,item.signature);
+    // Same length and edge hashes alone do not prove an archive move.
+    // Never discard an indexed request, scope or timing row on that basis.
+    // Only use constant table names. Compare every persisted field except
+    // the source path key and local ingestion time.
+    return copies.some(x=>known.has(x.file)&&
+      ['events','ends','mirrors','scopes','clockTurns','clockRequests','clockItems'].every(t=>{
+        const cols=q('PRAGMA table_info('+t+')').all().map(r=>r.name)
+          .filter(n=>n!=='file'&&n!=='indexed').map(n=>'"'+n.replaceAll('"','""')+'"').join(',');
+        const select='SELECT '+cols+' FROM '+t+' WHERE file=?';
+        return !q('SELECT 1 FROM ('+select+' EXCEPT '+select+') LIMIT 1').get(item.file,x.file);
+      }));
+  }
   let lastStat=0;
   function discover() {
     const list=new Map(); let errors=0;
@@ -87,26 +110,40 @@ function indexer(db,home) {
     else for(const [k,f] of list)known.set(k,f);
     failed=errors;lastScan=Date.now();dirty=false;
   }
-  function watch(){
-    for(const dir of roots)try{
-      const w=fs.watch(dir,{recursive:true},(type,name)=>{
-        if(type==='rename'||!name)dirty=true;
-        else touched.add(path.join(dir,name).toLowerCase());
-      });
-      w.on('error',()=>{dirty=true;});watchers.push(w);
-    }catch{}
+  function syncRoots(){
+    for(const dir of roots){
+      let id;
+      try{
+        const st=fs.lstatSync(dir,{throwIfNoEntry:false,bigint:true});
+        if(st?.isDirectory())id=st.dev+'-'+st.ino;
+      }catch{dirty=true;continue;}
+      if(rootIds.get(dir)===id)continue;
+      dirty=true;
+      watchers.get(dir)?.close();watchers.delete(dir);rootIds.set(dir,id);
+      if(id)try{
+        const w=fs.watch(dir,{recursive:true},(type,name)=>{
+          if(type==='rename'||!name)dirty=true;
+          else touched.add(watchKey(path.join(dir,name)));
+        });
+        w.on('error',()=>{dirty=true;w.close();if(watchers.get(dir)===w)watchers.delete(dir);});
+        watchers.set(dir,w);
+      }catch{}
+    }
   }
+  function watch(){watching=true;syncRoots();}
   function tick(force=false,interval=45000){
-    const full=force||dirty||Date.now()-lastScan>=interval||Date.now()<lastScan;
+    if(watching)syncRoots();
+    const uncovered=watching&&roots.some(dir=>rootIds.get(dir)&&!watchers.has(dir));
+    const full=force||dirty||Date.now()-lastScan>=(uncovered?2800:interval)||Date.now()<lastScan;
     if(full)discover();
     let errors=failed,changed=0,bytes=0;
     const startCheck=Date.now();
     const candidates=[],modified=new Set(),migration=[];
-    const scan=full||!watchers.length||startCheck-lastStat>=4000;
+    const scan=full||!watchers.size||startCheck-lastStat>=2600;
     if(scan)lastStat=startCheck;
     let rebuild=false;
     for(const [key,f] of known){
-      if(!scan&&!touched.has(f.toLowerCase()))continue;
+      if(!scan&&!touched.has(watchKey(f)))continue;
       try{
         const st=fs.lstatSync(f);if(!st.isFile()||st.isSymbolicLink()){errors++;continue;}
         const prev=old.get(key);
@@ -116,9 +153,10 @@ function indexer(db,home) {
       }catch{dirty=true;errors++;}
     }
     touched.clear();
-    const gone=full&&!errors&&known.size?q('SELECT file FROM cursors').all().filter(x=>!known.has(x.file)):[];
+    if(full)missing=missingFiles();
+    const gone=full&&!errors&&known.size?missing:[];
     const now=Date.now();
-    if(!candidates.length&&!gone.length&&!migration.length&&lastStatus&&!errors&&!lastStatus.errors&&!full){
+    if(!candidates.length&&!gone.length&&!migration.length&&!missing.length&&lastStatus&&!errors&&!lastStatus.errors&&!full){
       lastStatus={...lastStatus,startCheck,checked:now,elapsed:now-startCheck};
       return {...lastStatus,changed:0,bytes:0};
     }
@@ -163,7 +201,15 @@ function indexer(db,home) {
           db.exec('RELEASE singleFile');changed++;bytes+=st.size-start;
         }catch{db.exec('ROLLBACK TO singleFile; RELEASE singleFile');errors++;}
       }
-      for(const item of gone){for(const stmt of remove)stmt.run(item.file);changed++;}
+      if(gone.length){
+        for(const item of gone){
+          if(!relocated(item))continue;
+          for(const stmt of remove)stmt.run(item.file);
+          changed++;
+        }
+        missing=missingFiles();
+      }
+      errors+=missing.length;
       if(changed){
         if(rebuild||gone.length||modified.size>10){
           db.exec('DELETE FROM records');refresh.run();
@@ -181,16 +227,19 @@ function indexer(db,home) {
       }
       const states=q('SELECT state FROM cursors').all().map(x=>JSON.parse(x.state));
       const clockPending=states.filter(s=>s.clockV!==CLOCK_VERSION).length;
-      if(!clockPending&&!errors&&(!lastStatus||changed))meta.run('clockVersion',String(CLOCK_VERSION));
+      if(!clockPending&&!errors&&(!lastStatus||changed)&&q("SELECT value FROM info WHERE key='clockVersion'").get()?.value!==String(CLOCK_VERSION))meta.run('clockVersion',String(CLOCK_VERSION));
       if(reanalyzed)meta.run('clockMigration',JSON.stringify({reanalyzed,migrationBytes,elapsed:Date.now()-now}));
       const sum=k=>states.reduce((n,s)=>n+s[k],0);
       const status={startCheck,clockPending,checked:Date.now(),files:known.size,errors:errors+(!known.size&&states.length?1:0),bad:sum('bad'),
         excluded:sum('excluded'),inherited:sum('inherited'),elapsed:Date.now()-now};
-      if(changed||migration.length||!lastStatus||status.errors!==lastStatus.errors)meta.run('status',JSON.stringify(status));
+      const stored=lastStatus||JSON.parse(q("SELECT value FROM info WHERE key='status'").get()?.value||'{}');
+      if(changed||migration.length||status.errors!==stored.errors)meta.run('status',JSON.stringify(status));
       db.exec('COMMIT');lastStatus=status;
       return {...status,changed,bytes};
     }catch(e){db.exec('ROLLBACK');throw e;}
   }
-  return {tick,watch,close:()=>watchers.forEach(w=>w.close())};
+  return {tick,watch,close:()=>{
+    watching=false;watchers.forEach(w=>w.close());watchers.clear();rootIds.clear();
+  }};
 }
 module.exports={openIndex,indexer};

@@ -5,9 +5,13 @@
       "command": "node",
       "args": [
         "--no-warnings",
-        "./bridge.js"
+        "./scripts/server.js"
       ],
-      "cwd": "./monitor"
+      "cwd": ".",
+      "env_vars": [
+        "CODEX_HOME",
+        "LOCALAPPDATA"
+      ]
     }
   }
 }

@@ -108,8 +108,7 @@ async function data(params){
     const r=await rpc('tools/call',{name:'read_usage_view',arguments:params});
     return r?._meta?.view;
   }
-  const r=await fetch('/api/data?'+new URLSearchParams(params),{method:'GET',headers:{'X-Usage-Client':'local'},cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(5000)});
-  if(!r.ok)throw Error('data');return r.json();
+  throw Error('Open this panel in Codex.');
 }
 function bar(label,total,a,b,first,second){
   const valid=total>0&&first!=null&&second!=null;
@@ -271,6 +270,7 @@ function renderHistory(v){
   }
 }
 async function refresh(){
+  if(document.hidden)return;
   if(busy){pending=true;return;}
   if(p.range==='custom'&&(!p.from||!p.to||p.from>p.to)){
     $('state').textContent='Choose a valid date range. The end date must be on or after the start date.';$('state').className='warn';return;
@@ -282,7 +282,11 @@ async function refresh(){
     if(autoProject)delete args.project;
     const v=await data(args);
     if(seq!==epoch)return;
-    if(!v)throw Error('offline');
+    if(v?.phase==='indexing'||v?.phase==='busy'){
+      $('state').textContent=v.phase==='busy'?'The local index is busy. Retrying…':'Updating the local index…';
+      $('state').className='';interval=1400;return;
+    }
+    if(!v||v.phase)throw Error('offline');
     interval=Math.max(1200,v.uiMs||1700);
     render(v);
     if(embedded&&v.ready&&v.frameSupport)requestAnimationFrame(()=>requestAnimationFrame(()=>{
@@ -295,7 +299,7 @@ async function refresh(){
   }catch{
     if(seq===epoch){
       failures++;interval=Math.min(12000,900*2**Math.min(4,failures-1));
-      $('state').textContent=failures<8?'Connecting to the local service. Retrying automatically ('+failures+'/8)…':'Connection paused. Select Reconnect or open Local Token Usage from the Start menu.';
+      $('state').textContent=failures<8?'Connecting to the local index. Retrying automatically ('+failures+'/8)…':'Connection paused. Select Reconnect or reopen the plugin. Check that Node.js 24+ and the plugin are enabled.';
       $('state').className='warn';$('body').hidden=true;$('retry').hidden=false;prev='';
     }
   }finally{
@@ -337,15 +341,22 @@ document.addEventListener('keydown',e=>{
     document.querySelector('.row[aria-expanded=true]')?.focus({preventScroll:true});change({open:'',sub:1});
   }
 });
-function reconnect(){failures=0;prev='';refresh();}
+function reconnect(){failures=0;prev='';refresh();schedule();}
 $('sync').onclick=$('retry').onclick=reconnect;
 for(const event of ['pageshow','focus','online'])addEventListener(event,()=>{if(!document.hidden&&!busy)reconnect();});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)reconnect();});
-let prior=Date.now();
+let timer,prior=Date.now();
+function schedule(){
+  clearTimeout(timer);
+  if(!document.hidden&&failures<8)timer=setTimeout(loop,interval);
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)clearTimeout(timer);
+  else{reconnect();schedule();}
+});
 async function loop(){
   const now=Date.now();if(now-prior>60000)failures=0;prior=now;
   if(!document.hidden&&!busy&&failures<8)await refresh();
-  setTimeout(loop,interval);
+  schedule();
 }
 loop();
 })();

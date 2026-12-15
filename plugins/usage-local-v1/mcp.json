@@ -1,13 +1,14 @@
 {
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
   "mcpServers": {
     "usage-local-v1": {
       "type": "stdio",
       "command": "node",
       "args": [
         "--no-warnings",
-        "./bridge.js"
+        "./scripts/server.js"
       ],
-      "cwd": "./monitor"
+      "cwd": "${PLUGIN_ROOT}"
     }
   }
 }
