@@ -65,7 +65,7 @@ class Launcher {
                 if(attempts==delays.Length)break;
                 for(int d=delays[attempts++];d>0&&!File.Exists(paused);d-=250)Thread.Sleep(250);
             }
-            if(!File.Exists(paused))File.WriteAllText(failure,"背景服務未能啟動，已暫停重試。請從開始功能表重新開啟 Local Token Usage。");
+            if(!File.Exists(paused))File.WriteAllText(failure,"The local service could not start. Retries are paused. Reopen Local Token Usage from the Start menu.");
             return 2;
         }
     }
@@ -91,7 +91,7 @@ class Launcher {
             if(mode=="--open")Process.Start(new ProcessStartInfo(Url(port)){UseShellExecute=true});
             return 0;
         }catch {
-            if(visible)MessageBox.Show("無法開啟用量面板。請在開始功能表開啟「Local Token Usage Manager」，檢查服務後重試。","Local Token Usage",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            if(visible)MessageBox.Show("Could not open the usage panel. Open Local Token Usage Manager from the Start menu, check the service and try again.","Local Token Usage",MessageBoxButtons.OK,MessageBoxIcon.Warning);
             return 1;
         }
     }

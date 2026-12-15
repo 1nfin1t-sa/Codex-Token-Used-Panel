@@ -1,43 +1,50 @@
 <!doctype html>
-<html lang="zh-Hant"><head>
+<html lang="en" data-ui-version="2.0.1" data-ui-build="2"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark"><title>Local Token Usage</title>
 <link rel="stylesheet" href="/style.css">
 <script defer src="/ui.js"></script></head>
 <body><main>
 <header>
-  <h1>本機用量</h1>
-  <span id="surface" class="tag">Token</span>
+  <h1>Local Token Usage</h1>
   <span class="spacer"></span>
-  <button id="sync" class="icon" aria-label="重新整理" title="重新整理"><svg viewBox="0 0 24 24"><path d="M20 10a8.2 8.2 0 1 0-.8 6M20 4v6h-6"/></svg></button>
-  <button id="about" class="icon" aria-label="顯示設定與說明" title="設定與說明"><svg viewBox="0 0 24 24"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg></button>
+  <button id="sync" class="icon" aria-label="Refresh" title="Refresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8.2 8.2 0 1 0-.8 6M20 4v6h-6"/></svg></button>
+  <button id="about" class="icon" aria-label="Settings and help" title="Settings and help"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg></button>
 </header>
-<section id="filters" aria-label="篩選">
- <label class="pick"><span>日期</span><select id="range" aria-label="日期"><option value="today">今天</option><option value="week">近 7 天</option><option value="all">全部日期</option><option value="custom">自訂日期</option></select></label>
- <label class="pick project"><span>專案 · 起始工作目錄</span><select id="project" aria-label="專案"><option value="">所有專案</option></select></label>
- <label class="pick thread"><span>對話 · 手動選擇</span><select id="thread" aria-label="對話"><option value="">所有對話</option></select></label>
- <label class="pick"><span>模型</span><select id="model" aria-label="模型"><option value="">所有模型</option></select></label>
+<section id="filters" aria-label="Filters">
+ <label class="pick"><span>Date</span><select id="range"><option value="today">Today</option><option value="week">Last 7 days</option><option value="all">All dates</option><option value="custom">Custom</option></select></label>
+ <label class="pick"><span>Model</span><select id="model"><option value="">All models</option></select></label>
+ <label class="pick project"><span>Project · Initial working directory</span><select id="project"><option value="">All projects</option></select></label>
 </section>
-<section id="dates" hidden><label>開始日期<input id="from" type="date"></label><label>結束日期<input id="to" type="date"></label></section>
-<p id="state" role="status">正在讀取本機索引…</p>
-<button id="retry" hidden>重新連線</button>
+<section id="dates" hidden><label>Start date<input id="from" type="date"></label><label>End date<input id="to" type="date"></label></section>
+<p id="state" role="status">Reading local usage…</p>
+<button id="retry" hidden>Reconnect</button>
 <div id="body" hidden>
  <div id="summary"></div>
- <div class="section"><h2>回合紀錄</h2><span class="spacer"></span><span id="counts"></span></div>
- <div id="list"></div>
- <nav id="pager" aria-label="回合分頁"></nav>
+ <details id="history">
+  <summary><span>Turn history</span><span class="spacer"></span><svg class="chev" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></summary>
+  <div id="counts" class="hint"></div>
+  <div id="list"></div>
+  <nav id="pager" aria-label="Turn pages"></nav>
+ </details>
 </div>
-<footer><span id="tz"></span><span id="last"></span></footer>
-<div class="hint" id="source"></div>
+<footer><time id="last"></time></footer>
 </main>
 <dialog id="settings" aria-labelledby="aboutTitle">
- <header><h2 id="aboutTitle">顯示與統計方式</h2><span class="spacer"></span><button id="close" aria-label="關閉" class="icon"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
- <label class="pick"><span>外觀</span><select id="theme" aria-label="外觀"><option value="auto">跟隨 Codex</option><option value="light">亮色</option><option value="dark">暗色</option></select></label>
+ <header><h2 id="aboutTitle">Settings and help</h2><span class="spacer"></span><button id="close" aria-label="Close" class="icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
+ <label class="pick"><span>Appearance</span><select id="theme"><option value="auto">Follow Codex</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
  <p id="themeNote"></p>
- <h3>資料範圍</h3><p>只計入本機 sessions 和 archived_sessions 的用量事件。專案取自建立對話時的工作目錄，短碼用來區分同名資料夾。缺少或衝突的目錄只列入所有專案。請依識別碼與活動時間手選對話，未自動跟隨視窗。未確認回合的請求單獨列出。篩選統計限於所選範圍，展開後列出完整回合。</p>
- <h3>分類與去重</h3><p>輸入已含快取，輸出已含推理。快取命中率為快取輸入合計 ÷ 輸入合計。非推理輸出可能包含工具呼叫。推理只顯示數量。優先採用單次 usage，只有舊事件的回合採 last_token_usage。缺值顯示 N/A，總量依原始紀錄保留。</p>
- <h3>速度 · 本機日誌推估</h3><p>有時間依據的輸出總數 ÷ 這些請求的本機秒數。從回合開始、使用者訊息或工具結果到單次用量事件，舊版到最後模型輸出。含首個 token 前等待，排除可辨識的工具執行間隔。時間不足或超過 10 分鐘不採計。</p>
+ <h3>What counts</h3>
+ <p>Choose All projects to include every local conversation that matches your date and model filters, including archived conversations. Select one project to limit usage to conversations started in that directory. A short code distinguishes folders with the same name. Unknown or conflicting directories appear only in All projects.</p>
+ <p>Dates use your local calendar. Undated requests appear only in All dates. Expand a turn to see every request in it, including those outside the date or model filter. Requests without a reliable turn ID are listed separately.</p>
+ <h3>Token counts</h3>
+ <p>Input includes cached tokens. The cache hit rate is cached input divided by total input. Output includes reasoning tokens. Non-reasoning output can include tool calls. Only token counts are shown for reasoning.</p>
+ <p>Each request counts once. Older logs may use the last recorded request usage. Totals come from the original records. Missing values appear as N/A.</p>
+ <h3>Output speed</h3>
+ <p>Output tokens per second is an estimate from local logs. It divides output by elapsed time for requests with usable timing. The interval starts at the turn, user message or tool result and ends at the usage event or last recorded output. It includes time to first token and excludes identifiable tool runs and intervals over 10 minutes.</p>
+ <p id="samples"></p>
+ <h3>Local index</h3>
  <p id="diagnostics"></p><p id="lag"></p>
- <h3>本機用量 2.0.0</h3><p>第三方本機工具，基於 falyx6851-byte/codex-monitor 0.6.4（MIT）。不代表 OpenAI 官方功能、訂閱扣款或週額度。</p>
+ <h3>Local Token Usage</h3><p>Panel <span id="revision"></span> · Based on falyx6851-byte/codex-monitor 0.6.4 (MIT). This independent local tool does not measure billing or subscription limits.</p>
 </dialog>
 </body></html>

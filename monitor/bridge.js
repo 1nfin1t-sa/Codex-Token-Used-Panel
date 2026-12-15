@@ -7,16 +7,16 @@ const {snapshots}=require('./lib/snapshots');
 const {uiMs}=require('./settings.json');
 const resource='ui://local-usage/panel-v1.html',mimeType='text/html;profile=mcp-app';
 const dir=path.join(__dirname,'data');
-const descriptor={uri:resource,name:'本機 Token 用量',mimeType};
+const descriptor={uri:resource,name:'Local Token Usage',mimeType};
 const annotations={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false};
 const empty={type:'object',properties:{},additionalProperties:false};
 function tool(name,title,description,inputSchema,metadata){
   return {name,title,description,inputSchema,annotations,_meta:metadata};
 }
 const tools=[
-  tool('open_usage_panel','Local Token Usage','開啟本機監測面板。無對話輸出。',empty,
+  tool('open_usage_panel','Local Token Usage','Open the local usage panel without sending a chat message.',empty,
     {ui:{resourceUri:resource,visibility:['app']},'openai/ui':{entrypoints:[{type:'thread'},{type:'global'}]}}),
-  tool('read_usage_view','重新整理本機統計','僅供本機面板查詢用量。',{...empty,properties:{
+  tool('read_usage_view','Refresh local usage','Read local usage for the panel only.',{...empty,properties:{
     ...Object.fromEntries(['range','from','to','model','thread','project','open'].map(k=>[k,{type:'string',maxLength:128}])),
     page:{type:'integer'},sub:{type:'integer'},frame:{type:'string',maxLength:32}
   }},{ui:{visibility:['app']}})];

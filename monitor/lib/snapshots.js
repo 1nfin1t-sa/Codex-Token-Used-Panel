@@ -12,7 +12,9 @@ function snapshots(db){
     if(cache.has(key))return cache.get(key);
     let body;
     db.exec('BEGIN');
-    try{body=query(db,params,now);}finally{db.exec('ROLLBACK');}
+    // Existing V2 panels sent a thread field even for "all". Keep those
+    // sessions compatible without enumerating conversations for new panels.
+    try{body=query(db,params,now,{listThreads:Object.hasOwn(params,'thread')});}finally{db.exec('ROLLBACK');}
     if(cache.size>=6)cache.delete(cache.keys().next().value);
     cache.set(key,body);
     return body;

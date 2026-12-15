@@ -10,7 +10,7 @@
         "displayName": "Local Token Usage",
         "category": "Productivity",
         "developerName": "Local project",
-        "shortDescription": "本機 Token 監測與專案篩選",
+        "shortDescription": "Track local token usage by date, model and project.",
         "capabilities": [
           "Read"
         ]

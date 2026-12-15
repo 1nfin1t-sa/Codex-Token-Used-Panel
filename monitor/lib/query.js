@@ -37,7 +37,7 @@ function range(p,now=new Date()){
   b.setDate(b.getDate()+1);
   return [+a,+b];
 }
-function query(db,p={},now=new Date()){
+function query(db,p={},now=new Date(),{listThreads=true}={}){
   const time=range(p,now),args=[],conditions=['1'];
   if(time){conditions.push('ms>=? AND ms<?');args.push(...time);}
   for(const k of ['thread','model'])if(p[k]){
@@ -55,15 +55,18 @@ function query(db,p={},now=new Date()){
   const info=Object.fromEntries(all('SELECT key,value FROM info').map(r=>[r.key,r.value]));
   const status=JSON.parse(info.status||'{}');
   const sample=JSON.parse(info.sample||'null');
-  const count=one('SELECT COUNT(DISTINCT '+group+') n, COUNT(DISTINCT thread) threads,COUNT(DISTINCT CASE WHEN turn IS NOT NULL THEN '+group+' END) turns, SUM(turn IS NULL) unbound'+where,...args);
-  const limit=12,page=Math.min(Math.max(1,Math.trunc(+p.page)||1),Math.ceil(count.n/limit)||1);
-  const groups=all('SELECT '+group+' key, thread, turn, '+aggregate+where+' GROUP BY '+group+
+  // Page zero is the compact view (number for MCP, string for HTTP).
+  // Skip grouping, request lookups and the list of IDs while history is closed.
+  const compact=p.page===0||p.page==='0';
+  const count=compact?null:one('SELECT COUNT(DISTINCT '+group+') n, COUNT(DISTINCT thread) threads,COUNT(DISTINCT CASE WHEN turn IS NOT NULL THEN '+group+' END) turns, SUM(turn IS NULL) unbound'+where,...args);
+  const limit=12,page=compact?0:Math.min(Math.max(1,Math.trunc(+p.page)||1),Math.ceil(count.n/limit)||1);
+  const groups=compact?[]:all('SELECT '+group+' key, thread, turn, '+aggregate+where+' GROUP BY '+group+
     ' ORDER BY last DESC,key LIMIT ? OFFSET ?',...args,limit,(page-1)*limit).map(r=>{
       const status=r.turn?one('SELECT status FROM ends WHERE thread=? AND turn=? LIMIT 1',r.thread,r.turn)?.status:null;
       return {...calculate(r),status,whole:r.turn?one('SELECT COUNT(*) n FROM records WHERE thread=? AND turn=?',r.thread,r.turn).n:1};
     });
   let detail=null;
-  if(p.open && typeof p.open==='string' && p.open.length<=128){
+  if(!compact && p.open && typeof p.open==='string' && p.open.length<=128){
     const part=where+' AND '+group+'=?', values=[...args,p.open];
     const entry=one('SELECT thread,turn'+part+' LIMIT 1',...values);
     if(entry){
@@ -82,7 +85,7 @@ function query(db,p={},now=new Date()){
     summary:calculate(one('SELECT '+aggregate+where,...args)),
     undated:one('SELECT COUNT(*) n FROM records WHERE ms IS NULL').n,
     projects:all('SELECT project,MIN(label) label FROM directories GROUP BY project ORDER BY label COLLATE NOCASE,project'),
-    threads:all('WITH activity AS (SELECT thread, MAX(ms) latest FROM records GROUP BY thread) '+
+    threads:compact||!listThreads?[]:all('WITH activity AS (SELECT thread, MAX(ms) latest FROM records GROUP BY thread) '+
       'SELECT a.thread,a.latest FROM activity a LEFT JOIN directories d ON a.thread=d.thread WHERE (? IS NULL OR d.project=?) '+
       'UNION ALL SELECT d.thread,NULL FROM directories d WHERE (? IS NULL OR d.project=?) AND NOT EXISTS '+
       '(SELECT 1 FROM records r WHERE d.thread=r.thread) ORDER BY latest DESC,thread',...Array(4).fill(p.project||null)),

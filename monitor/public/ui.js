@@ -19,7 +19,7 @@ function save(){
 if(['light','dark','auto'].includes(stored.theme))$('theme').value=stored.theme;
 if(['today','week','all'].includes(stored.range))$('range').value=stored.range;
 const esc=v=>String(v??'N/A').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const n=v=>v==null?'N/A':v.toLocaleString('zh-TW');
+const n=v=>v==null?'N/A':v.toLocaleString('en-US');
 const pct=v=>v==null?'N/A':(100*v).toFixed(1)+'%';
 const tps=v=>v==null?'N/A':v.toFixed(1);
 const pad=v=>String(v).padStart(2,'0');
@@ -39,12 +39,13 @@ function theme(ctx={}){
   host={...host,...ctx};
   const choice=$('theme').value,auto=choice==='auto',has=['light','dark'].includes(host.theme);
   root.dataset.theme=effectiveTheme(choice,host.theme,os.matches);
+  root.dataset.appearance=choice;
   for(const [k,v] of Object.entries(host.styles?.variables||{})){
     if(!/^--(?:color|font|border)-[\w-]+$/.test(k)||typeof v!=='string'||/url\s*\(|[;{}<>]/i.test(v))continue;
     if(auto || !k.startsWith('--color-'))root.style.setProperty(k,v);
     else root.style.removeProperty(k);
   }
-  $('themeNote').textContent=auto?(has?'正在跟隨 Codex 的外觀設定。':'未收到 Codex 主題，暫時跟隨瀏覽器。'):'目前採用手動外觀。';
+  $('themeNote').textContent=auto?(has?'Using the Codex theme.':embedded?'Using the browser theme until Codex provides a theme.':'Using the browser theme.'):'Using your selected theme.';
 }
 function rpc(method,params,notify=false){
   const id=++serial;
@@ -69,19 +70,19 @@ if(embedded){
   });
   addEventListener('openai:set_globals',e=>{if(e.detail?.globals?.theme)theme({theme:e.detail.globals.theme});});
 }
-$('surface').textContent=embedded?'本機面板':'診斷頁';
-if(!embedded)$('theme').options[0].text='跟隨瀏覽器';
+$('revision').textContent=root.dataset.uiVersion+' · Build '+root.dataset.uiBuild;
+if(!embedded)$('theme').options[0].text='Follow browser';
 theme(embedded&&window.openai?.theme?{theme:window.openai.theme}:{});
 os.addEventListener('change',()=>theme());
 $('theme').onchange=()=>{theme();save();};
 $('about').onclick=()=>$('settings').showModal();
 $('close').onclick=()=>$('settings').close();
 $('from').value=$('to').value=local(new Date());
-let p={range:$('range').value,model:'',project:'',thread:'',open:'',page:1,sub:1},epoch=0,busy=false,pending=false,prev='',interval=1700;
+let p={range:$('range').value,model:'',project:'',open:'',page:1,sub:1},epoch=0,busy=false,pending=false,prev='',interval=1700;
 async function data(params){
   if(embedded){
     if(!ready){
-      const reply=await rpc('ui/initialize',{appInfo:{name:'local-usage',version:'2.0.0'},appCapabilities:{},protocolVersion:'2026-01-26'});
+      const reply=await rpc('ui/initialize',{appInfo:{name:'local-usage',version:root.dataset.uiVersion},appCapabilities:{},protocolVersion:'2026-01-26'});
       theme(reply.hostContext);
       rpc('ui/notifications/initialized',{},true);ready=true;
     }
@@ -92,105 +93,119 @@ async function data(params){
   const r=await fetch('/api/data?'+new URLSearchParams(params),{method:'GET',headers:{'X-Usage-Client':'local'},cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(5000)});
   if(!r.ok)throw Error('data');return r.json();
 }
-function bar(label,total,a,b,first,second,out=''){
-  const ratio=total>0&&first!=null&&second!=null?Math.min(100,Math.max(0,first/total*100)):0;
+function bar(label,total,a,b,first,second){
+  const valid=total>0&&first!=null&&second!=null;
+  const ratio=valid?Math.min(100,Math.max(0,first/total*100)):0;
   return '<div class="breakdown"><b class="item">'+label+'</b><b>'+n(total)+'</b>'+
-   '<svg class="meter '+out+'" aria-hidden="true" viewBox="0 0 100 5" preserveAspectRatio="none"><rect width="100" height="5"/><rect class="portion" width="'+ratio+'" height="5"/></svg>'+
-   '<span class="eyebrow"><em class="primary '+out+'"></em>'+a+'</span><span class="num">'+n(first)+'</span>'+
-   '<span class="eyebrow"><em></em>'+b+'</span><span class="num">'+n(second)+'</span></div>';
+    '<svg class="meter'+(valid?'':' unavailable')+'" aria-hidden="true" viewBox="0 0 100 5" preserveAspectRatio="none"><rect width="100" height="5"/><rect class="portion" width="'+ratio+'" height="5"/>'+
+    (ratio>=1&&ratio<=99?'<line x1="'+ratio+'" x2="'+ratio+'" y1="0" y2="5" vector-effect="non-scaling-stroke"/>':'')+'</svg>'+
+    '<span class="eyebrow"><em class="primary"></em>'+a+'</span><span class="num">'+n(first)+'</span>'+
+    '<span class="eyebrow"><em></em>'+b+'</span><span class="num">'+n(second)+'</span></div>';
 }
+const itemsLabel=(count,what)=>n(count)+' '+what+(count===1?'':'s');
+const speedNote=s=>'Estimated from '+n(s.samples??0)+' of '+itemsLabel(s.n,'request')+' with local timing data.';
 function metrics(s){
-  return '<div class="stats"><div class="hero"><span>總用量 · tokens</span><strong>'+n(s.total_tokens)+'</strong></div>'+
-    '<div><span>快取命中率</span><strong>'+pct(s.rate)+'</strong></div><div><span title="輸出合計 ÷ 有效請求秒數">輸出 tokens/s</span><strong>'+tps(s.tps)+
-    '</strong><small>本機日誌推估 · '+n(s.samples??0)+' / '+n(s.n)+' 筆</small></div></div>'+
-    '<div class="split">'+bar('輸入',s.input_tokens,'快取輸入','未命中',s.cached_input_tokens,s.uncached)+
-    bar('輸出',s.output_tokens,'推理輸出','非推理',s.reasoning_output_tokens,s.nonreason,'out')+'</div>'+
-    (s.warnings?'<p class="warn hint">'+n(s.warnings)+' 筆資料缺漏或異常，請展開檢查。總量採日誌原值。</p>':'');
+  return '<div class="stats"><div class="hero"><span>Total tokens</span><strong>'+n(s.total_tokens)+'</strong></div>'+
+    '<div><span>Cache hit rate</span><strong>'+pct(s.rate)+'</strong></div><div title="'+esc(speedNote(s))+'"><span>Output tokens/s</span><strong>'+tps(s.tps)+'</strong></div></div>'+
+    '<div class="split">'+bar('Input tokens',s.input_tokens,'Cached input','Uncached input',s.cached_input_tokens,s.uncached)+
+    bar('Output tokens',s.output_tokens,'Reasoning','Non-reasoning',s.reasoning_output_tokens,s.nonreason)+'</div>'+
+    (s.warnings?'<p class="warn hint">'+itemsLabel(s.warnings,'request')+' with missing or inconsistent data. Totals use the recorded values.</p>':'');
 }
+// Translate existing index warnings at display time. Never rewrite stored records.
+const warnings={'缺時間':'Missing timestamp','欄位不足':'Missing fields','負數':'Negative count',
+  '快取超出輸入':'Cached input exceeds input','推理超出輸出':'Reasoning exceeds output','總量不符':'Total does not match input plus output'};
+const issueText=issues=>issues.split('、').map(k=>warnings[k]||'Inconsistent usage record').join(' · ');
 function request(r){
-  const map=[['事件時間',when(r.ms)],['模型',r.model],['對話',r.thread],['回合',r.turn],['請求代碼',r.id],['來源',r.source],
-    ['輸入',n(r.input_tokens)],['快取輸入',n(r.cached_input_tokens)],['未命中',n(r.uncached)],['快取命中率',pct(r.rate)],['輸出',n(r.output_tokens)],
-    ['推理輸出',n(r.reasoning_output_tokens)],['非推理',n(r.nonreason)],['原始總量',n(r.total_tokens)],['本機時間區間',r.duration?({task_started:'回合開始',user_message:'使用者訊息',tool_output:'工具結果'}[r.basis]||'N/A')+' → '+(r.source==='token_count'?'最後輸出':'用量事件'):'N/A'],
-    ['耗時',r.duration?n(r.duration)+' ms':'N/A'],['輸出 tokens/s',tps(r.tps)]];
-  return '<details data-id="'+r.id+'"><summary><span class="end">'+n(r.total_tokens)+' tokens</span>'+when(r.ms,true)+' · '+esc(r.model)+(r.issues?' ⚠':'')+
-    '</summary>'+(r.issues?'<p class="warn">'+esc(r.issues)+'</p>':'')+'<dl>'+map.map(([k,v])=>'<dt>'+k+'</dt><dd>'+esc(v)+'</dd>').join('')+'</dl></details>';
+  const map=[['Event time',when(r.ms)],['Model',r.model],['Conversation ID',r.thread],['Turn ID',r.turn],['Request ID',r.id],['Source',r.source],
+    ['Input tokens',n(r.input_tokens)],['Cached input',n(r.cached_input_tokens)],['Uncached input',n(r.uncached)],['Cache hit rate',pct(r.rate)],['Output tokens',n(r.output_tokens)],
+    ['Reasoning',n(r.reasoning_output_tokens)],['Non-reasoning',n(r.nonreason)],['Recorded total',n(r.total_tokens)],
+    ['Timing window',r.duration?({task_started:'Turn start',user_message:'User message',tool_output:'Tool result'}[r.basis]||'N/A')+' → '+(r.source==='token_count'?'Last output':'Usage event'):'N/A'],
+    ['Elapsed',r.duration?n(r.duration)+' ms':'N/A'],['Output tokens/s',tps(r.tps)]];
+  return '<details data-id="'+esc(r.id)+'"><summary><span class="end">'+n(r.total_tokens)+' tokens</span>'+when(r.ms,true)+' · '+esc(r.model)+(r.issues?' ⚠':'')+
+    '</summary>'+(r.issues?'<p class="warn">'+esc(issueText(r.issues))+'</p>':'')+'<dl>'+map.map(([k,v])=>'<dt>'+k+'</dt><dd>'+esc(v)+'</dd>').join('')+'</dl></details>';
 }
 function pager(field,page,pages){
   if(pages<=1)return '';
-  return '<button data-'+field+'="'+(page-1)+'" '+(page<=1?'disabled':'')+'>上一頁</button><span>'+page+' / '+pages+
-  '</span><button data-'+field+'="'+(page+1)+'" '+(page>=pages?'disabled':'')+'>下一頁</button>';
+  return '<button data-'+field+'="'+(page-1)+'" '+(page<=1?'disabled':'')+'>Previous</button><span>'+page+' / '+pages+
+    '</span><button data-'+field+'="'+(page+1)+'" '+(page>=pages?'disabled':'')+'>Next</button>';
 }
 function detail(d){
-  return '<div class="detail"><div class="eyebrow">'+(d.turn?'完整回合 · 不受日期或模型篩選限制':'單次請求 · 缺少可靠回合識別')+'</div>'+
-    metrics(d.total)+'<h3>模型請求 · '+n(d.total.n)+'</h3>'+d.items.map(request).join('')+
-    '<nav aria-label="請求分頁">'+pager('sub',d.sub,Math.ceil(d.total.n/30))+'</nav></div>';
+  return '<div class="detail"><div class="eyebrow">'+(d.turn?'Full turn, including requests outside the date and model filters':'Single request without a reliable turn ID')+'</div>'+
+    metrics(d.total)+'<h3>Model requests · '+n(d.total.n)+'</h3>'+d.items.map(request).join('')+
+    '<nav aria-label="Request pages">'+pager('sub',d.sub,Math.ceil(d.total.n/30))+'</nav></div>';
 }
 function row(g,d){
   const show=d?.key===g.key;
-  const state=!g.turn?'未分組':g.status==='turn_aborted'?'已中止':g.status==='task_complete'?'已完成':'尚無結束事件';
-  return '<article class="group"><button class="row" data-key="'+esc(g.key)+'" aria-expanded="'+show+'"><span>'+when(g.last)+' · '+esc(g.models)+
-    '<span class="meta">對話 '+esc(g.thread)+' · 回合 '+esc(g.turn)+' · '+state+(g.warnings?' · 請檢查':'')+'</span></span><b>'+
-    n(g.total_tokens)+'<span class="meta">'+n(g.n)+(g.n!==g.whole?' / '+n(g.whole):'')+' 次請求</span></b>'+
-    '<svg class="chev" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>'+(show?detail(d):'')+'</article>';
+  const state=!g.turn?'Ungrouped':g.status==='turn_aborted'?'Stopped':g.status==='task_complete'?'Completed':'No end event';
+  return '<article class="group"><button class="row" data-key="'+esc(g.key)+'" aria-expanded="'+show+'"><span>'+when(g.last)+
+    '<span class="meta">'+esc(g.models)+' · '+state+(g.warnings?' · Check data':'')+'</span></span><b>'+
+    n(g.total_tokens)+'<span class="meta">'+(g.n===g.whole?itemsLabel(g.n,'request'):n(g.n)+' of '+itemsLabel(g.whole,'request'))+'</span></b>'+
+    '<svg class="chev" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>'+(show?detail(d):'')+'</article>';
 }
 function options(id,items){
-  const el=$(id),key=items.map(v=>v[1]).join('|');
+  const el=$(id),key=JSON.stringify([p[id],items]);
   if(el.dataset.options===key||document.activeElement===el)return;
   el.dataset.options=key;el.length=1;
   for(const [v,label] of items)el.add(new Option(label,v));
-  if(p[id]&&!items.some(([v])=>v===p[id]))el.add(new Option(p[id]+' · 無資料',p[id]));
+  if(p[id]&&!items.some(([v])=>v===p[id]))el.add(new Option('No data',p[id]));
   el.value=p[id];
+}
+function projectOptions(projects){
+  const names=projects.map(x=>x.label==='根目錄'?'Root directory':x.label);
+  const counts=new Map();
+  for(const name of names)counts.set(name,(counts.get(name)||0)+1);
+  return projects.map(({project},i)=>[project,names[i]+(counts.get(names[i])>1?' · '+project.slice(0,6):'')]);
 }
 function render(v){
   const {status:s,summary:a}=v;
   const stale=!v.ready||!s.checked||Date.now()-s.checked>8500;
   $('state').className=stale||s.bad?'warn':'';
-  $('state').textContent=!s.checked?'首次建立索引中…':stale?'索引延遲或掃描不完整，以下為上次可讀資料。':s.bad?'部分事件無法解析，統計可能不完整。':'';
+  $('state').textContent=!s.checked?'Building the local index…':stale?'The index is delayed or incomplete. Showing the last available data.':s.bad?'Some events could not be read. Totals may be incomplete.':'';
   $('body').hidden=!s.checked;
-  $('tz').textContent=v.timezone;
-  $('last').textContent='最後檢查 '+when(s.checked,true);
-  $('diagnostics').textContent='檔案 '+n(s.files)+' · 解析異常 '+n(s.bad)+' · 讀取錯誤 '+n(s.errors)+' · 已略過繼承事件 '+n(s.inherited)+' · 無單次用量 '+n(s.excluded)+' · 缺時間 '+n(v.undated);
-  const projects=v.projects||[];
-  const selected=projects.find(x=>x.project===p.project);
-  $('source').textContent=(v.time?local(new Date(v.time[0]))+(v.time[1]-v.time[0]>90000000?' – '+local(new Date(v.time[1]-1)):''):'全部日期')+
-    ' · '+(p.project?(selected?.label||'未識別目錄'):'所有專案')+' · '+(p.thread?'手選對話 '+p.thread:'所有本機對話')+' · '+(p.model||'所有模型')+(v.undated?' · '+v.undated+' 筆缺時間，僅列於全部日期':'');
+  $('last').textContent=s.checked?'Last checked '+when(s.checked):'';
+  if(s.checked)$('last').dateTime=new Date(s.checked).toISOString();
+  $('diagnostics').textContent=itemsLabel(s.files,'file')+' · '+itemsLabel(s.bad,'invalid event')+' · '+itemsLabel(s.errors,'read error')+' · '+n(s.inherited)+' inherited events skipped · '+n(s.excluded)+' without individual usage · '+n(v.undated)+' undated';
+  $('samples').textContent=a.n?speedNote(a):'';
   if(!s.checked)return;
-  options('project',projects.map(x=>[x.project,x.label+' · '+x.project.slice(0,6)]));
-  options('thread',v.threads.map(t=>[t.thread,(t.latest?when(t.latest).slice(5,16):'尚無用量')+' · '+t.thread]));
+  options('project',projectOptions(v.projects||[]));
   options('model',v.models.map(m=>[m,m]));
   const sign=JSON.stringify([epoch,v.time,a,v.groups,v.detail?.key,v.detail?.sub,v.detail?.total,v.count]);
   if(prev===sign)return;prev=sign;
-  $('summary').innerHTML=a.n?metrics(a):'';
-  $('counts').textContent=n(v.count.threads)+' 個對話 · '+n(v.count.turns)+' 回合 · '+n(a.n)+' 次請求'+(v.count.unbound?' · '+v.count.unbound+' 筆未分組':'');
-  const openIds=new Set([...document.querySelectorAll('details[open]')].map(x=>x.dataset.id));
-  const focus=document.activeElement?.closest('[data-key],[data-id],[data-page],[data-sub]')?.dataset;
-  $('list').innerHTML=v.groups.map(g=>row(g,v.detail)).join('')||'<p class="empty">這個範圍沒有用量紀錄。可改選其他日期或對話。</p>';
-  $('pager').innerHTML=pager('page',v.page,Math.ceil(v.count.n/v.limit));
-  for(const el of document.querySelectorAll('details'))if(openIds.has(el.dataset.id))el.open=true;
-  if(focus)for(const k of ['key','id','page','sub'])if(focus[k]){
-    const el=document.querySelector('[data-'+k+'="'+CSS.escape(focus[k])+'"]'+(k==='id'?' summary':''));
-    el?.focus({preventScroll:true});
-  }
+  $('summary').innerHTML=a.n?metrics(a):'<p class="empty">No usage for these filters.</p>';
+  if($('history').open&&v.count)renderHistory(v);
   if(v.sample&&v.sample.after>=openedAt&&a.indexed>=v.sample.after&&a.indexed<=v.sample.through&&
-      v.groups.some(g=>g.indexed===a.indexed)&&!document.hidden&&!stale&&monitor?.stamp!==v.sample.through){
+      a.n&&!document.hidden&&!stale&&monitor?.stamp!==v.sample.through){
     const stamp=v.sample.through;
     requestAnimationFrame(()=>requestAnimationFrame(()=>{
       if(document.hidden||sign!==prev)return;
       const upper=Date.now()-v.sample.after,lower=Date.now()-stamp;
       if(lower<0||upper<lower)return;
       monitor={stamp,n:(monitor?.n||0)+1,max:Math.max(upper,monitor?.max||0)};
-      $('lag').textContent='本頁新資料 '+monitor.n+' 次 · 最近寫入至繪製約 '+lower+'–'+upper+' ms，最大上界 '+monitor.max+' ms（相鄰檢查與兩幀之間估算）。';
+      $('lag').textContent=itemsLabel(monitor.n,'update')+' · Last write to render, estimated '+lower+'–'+upper+' ms. Maximum upper bound '+monitor.max+' ms across adjacent checks and two animation frames.';
     }));
+  }
+}
+function renderHistory(v){
+  $('counts').textContent=itemsLabel(v.count.turns,'turn')+' · '+itemsLabel(v.summary.n,'request')+(v.count.unbound?' · '+n(v.count.unbound)+' ungrouped':'');
+  const openIds=new Set([...document.querySelectorAll('#list details[open]')].map(x=>x.dataset.id));
+  const focus=document.activeElement?.closest('[data-key],[data-id],[data-page],[data-sub]')?.dataset;
+  $('list').innerHTML=v.groups.map(g=>row(g,v.detail)).join('');
+  $('pager').innerHTML=pager('page',v.page,Math.ceil(v.count.n/v.limit));
+  for(const el of document.querySelectorAll('#list details'))if(openIds.has(el.dataset.id))el.open=true;
+  if(focus)for(const k of ['key','id','page','sub'])if(focus[k]){
+    const el=document.querySelector('[data-'+k+'="'+CSS.escape(focus[k])+'"]'+(k==='id'?' summary':''));
+    el?.focus({preventScroll:true});
   }
 }
 async function refresh(){
   if(busy){pending=true;return;}
   if(p.range==='custom'&&(!p.from||!p.to||p.from>p.to)){
-    $('state').textContent='請選擇有效日期，結束日不可早於開始日。';$('state').className='warn';return;
+    $('state').textContent='Choose a valid date range. The end date must be on or after the start date.';$('state').className='warn';return;
   }
   const seq=epoch;busy=true;$('sync').disabled=true;
   try{
-    const v=await data({...p});
+    // Page zero requests only the summary. Older Bridges may also send rows.
+    const v=await data($('history').open?{...p}:{...p,page:0,open:'',sub:1});
     if(seq!==epoch)return;
     if(!v)throw Error('offline');
     interval=Math.max(1200,v.uiMs||1700);
@@ -205,7 +220,7 @@ async function refresh(){
   }catch{
     if(seq===epoch){
       failures++;interval=Math.min(12000,900*2**Math.min(4,failures-1));
-      $('state').textContent=failures<8?'正在連接本機服務，稍後自動重試（'+failures+'/8）。':'連線已暫停。請按「重新連線」，或從開始功能表再次開啟 Local Token Usage。';
+      $('state').textContent=failures<8?'Connecting to the local service. Retrying automatically ('+failures+'/8)…':'Connection paused. Select Reconnect or open Local Token Usage from the Start menu.';
       $('state').className='warn';$('body').hidden=true;$('retry').hidden=false;prev='';
     }
   }finally{
@@ -215,14 +230,20 @@ async function refresh(){
 }
 function change(q,clear=false){
   p={...p,...q};epoch++;
-  if(clear){$('body').hidden=true;$('state').textContent='讀取中…';$('source').textContent='';}
+  if(clear){$('body').hidden=true;$('state').textContent='Loading…';}
   refresh();
 }
-for(const k of ['range','thread','project','model','from','to'])$(k).onchange=()=>{
-  if(k==='project')$('thread').value='';
+// The disclosure belongs to this panel only. Polls never change its open state.
+$('history').ontoggle=()=>{
+  $('list').replaceChildren();
+  $('pager').replaceChildren();
+  $('counts').textContent=$('history').open?'Loading turns…':'';
+  change({open:'',sub:1,page:1});
+};
+for(const k of ['range','project','model','from','to'])$(k).onchange=()=>{
   if(k==='range')save();
   const custom=$('range').value==='custom';$('dates').hidden=!custom;
-  change({range:$('range').value,project:$('project').value,thread:$('thread').value,model:$('model').value,from:$('from').value,to:$('to').value,page:1,open:'',sub:1},true);
+  change({range:$('range').value,project:$('project').value,model:$('model').value,from:$('from').value,to:$('to').value,page:1,open:'',sub:1},true);
 };
 $('body').onclick=e=>{
   const b=e.target.closest('button');

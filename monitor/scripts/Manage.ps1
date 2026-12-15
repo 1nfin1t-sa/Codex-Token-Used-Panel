@@ -3,8 +3,8 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
 $form=New-Object Windows.Forms.Form
-$form.Text='Local Token Usage 管理'
-$form.Font=New-Object Drawing.Font('Microsoft JhengHei UI',10)
+$form.Text='Local Token Usage Manager'
+$form.Font=New-Object Drawing.Font('Segoe UI',10)
 $form.StartPosition='CenterScreen'
 $form.AutoSize=$true
 $form.AutoSizeMode='GrowAndShrink'
@@ -21,12 +21,12 @@ $box.Controls.Add($label)
 function Update-MonitorStatus {
   $svc=Invoke-MonitorMaintenance 'status'|ConvertFrom-Json
   $links=& (Join-Path $PSScriptRoot 'Links.ps1') -Action Status
-  $a=if($svc.ready){'服務就緒'}elseif($svc.alive){'索引更新中'}else{'已停止'}
-  $b=if($links.Login){'登入自啟已開'}else{'登入自啟已關'}
-  $c=if($svc.enabled){'外掛已開'}else{'外掛已關'}
+  $a=if($svc.ready){'Service ready'}elseif($svc.alive){'Indexing'}else{'Stopped'}
+  $b=if($links.Login){'Login start on'}else{'Login start off'}
+  $c=if($svc.enabled){'Plugin on'}else{'Plugin off'}
   $label.Text="$a   ·   $b   ·   $c"
 }
-foreach($pair in @('重新檢查|check','啟動或恢復服務|start','暫停服務|stop','啟用登入自動啟動|login','停用登入自動啟動|off','啟用外掛|enable','停用外掛|disable','回復 V1|rollback','解除安裝|remove')){
+foreach($pair in @('Refresh status|check','Start or resume service|start','Pause service|stop','Enable startup at sign-in|login','Disable startup at sign-in|off','Enable plugin|enable','Disable plugin|disable','Restore V1|rollback','Uninstall|remove')){
   $parts=$pair.Split('|')
   $button=New-Object Windows.Forms.Button
   $button.Width=352;$button.Height=38;$button.Text=$parts[0];$button.Tag=$parts[1]
@@ -41,20 +41,20 @@ foreach($pair in @('重新檢查|check','啟動或恢復服務|start','暫停服
         'enable' {Invoke-MonitorMaintenance 'enable'}
         'disable' {Invoke-MonitorMaintenance 'disable'}
         'rollback' {
-          if([Windows.Forms.MessageBox]::Show('回復本工具的 V1 版本及外掛設定，保留最新用量索引，移除登入自啟與捷徑？','回復 V1','YesNo','Question') -eq 'Yes'){
+          if([Windows.Forms.MessageBox]::Show('Restore V1 and its plugin settings? This keeps the current usage index and removes shortcuts and startup at sign-in.','Restore V1','YesNo','Question') -eq 'Yes'){
             & (Join-Path $PSScriptRoot 'Rollback.ps1') -ConfirmRollback
             $form.Close();return
           }
         }
         'remove' {
-          if([Windows.Forms.MessageBox]::Show('移除本工具、外掛設定、快取、自啟動、索引與回復備份？原始 Codex 對話與用量檔會保留。','解除安裝','YesNo','Warning') -eq 'Yes'){
+          if([Windows.Forms.MessageBox]::Show('Remove Local Token Usage, its plugin settings, cache, startup entry, index and recovery backup? Original Codex conversations and usage logs will be kept.','Uninstall','YesNo','Warning') -eq 'Yes'){
             & (Join-Path $PSScriptRoot 'Uninstall.ps1') -ConfirmRemoval
             $form.Close();return
           }
         }
       }
       Update-MonitorStatus
-    }catch{[Windows.Forms.MessageBox]::Show('未能完成操作。為保護已變更的檔案，請檢查安裝狀態。'+$_.Exception.Message,'Local Token Usage')|Out-Null}
+    }catch{[Windows.Forms.MessageBox]::Show('Could not complete this action. Check your installation. '+$_.Exception.Message,'Local Token Usage')|Out-Null}
     finally{$form.UseWaitCursor=$false}
   })
   $box.Controls.Add($button)
