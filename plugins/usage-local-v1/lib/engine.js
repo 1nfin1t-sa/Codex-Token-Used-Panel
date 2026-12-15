@@ -2,6 +2,7 @@
 // Only loaded inside the on-demand Worker. One writer per source home.
 // Every acquisition creates a fresh indexer and reloads committed cursors.
 const fs=require('node:fs'), path=require('node:path');
+const {build:workerBuild}=require('../package.json');
 const {DatabaseSync}=require('node:sqlite');
 const {indexer,openIndex}=require('./indexer');
 const {snapshots}=require('./snapshots');
@@ -21,13 +22,21 @@ function handoff(dir){
 function engine(loc){
   prepare(loc);
   let lock,writer,feed,reader,get,status,failed=false,interval,lastPulse=0,checkedAt=0,started=false;
-  const pulse=path.join(loc.data,'checked-v3');
+  const pulse=path.join(loc.data,'checked-v33');
+  let pendingTick,lastCheck=0;
+  function wake(){
+    if(!pendingTick)pendingTick=setImmediate(()=>{
+      pendingTick=null;
+      if(!lock||!feed)return;
+      if(closed())close();else tick();
+    });
+  }
   const closed=()=>fs.existsSync(path.join(loc.data,'v3-disabled'));
   function releaseReader(){
     get=null;reader?.close();reader=null;
   }
   function release(){
-    clearInterval(interval);interval=null;
+    clearInterval(interval);interval=null;clearImmediate(pendingTick);pendingTick=null;
     feed?.close();feed=null;
     writer?.close();writer=null;
     lock?.close();lock=null;status=null;
@@ -43,7 +52,8 @@ function engine(loc){
       if(closed()){release();return;}
       releaseReader();
       writer=openIndex(loc.file,350);
-      feed=indexer(writer,loc.home);
+      require('./source').cleanup(loc.data);
+      feed=indexer(writer,loc.home,{budget:85,notify:wake});
       feed.watch();
       interval=setInterval(()=>{if(closed()){close();return;}tick();},1400);
       interval.unref();
@@ -73,6 +83,10 @@ function engine(loc){
       if(!started){handoff(loc.data);started=true;}
       if(!lock)claim();
       if(closed()){close();return {phase:'disabled'};}
+      const {recheck,...params}=args;
+      if(feed&&recheck&&(Date.now()-lastCheck>=5000||lastCheck>Date.now())){
+        lastCheck=Date.now();feed.recheck();tick();
+      }
       if(feed&&(!status||Date.now()-checkedAt>1850||Date.now()<checkedAt))tick();
       if(!get){
         if(!fs.existsSync(loc.file))return {phase:'indexing'};
@@ -83,14 +97,15 @@ function engine(loc){
         }
         get=snapshots(reader);
       }
-      const view=get(args,new Date(),thread);
+      const view=get(params,new Date(),thread);
       if(!view.status?.checked&&!status?.checked)return {phase:'indexing'};
       const shared=fs.statSync(pulse,{throwIfNoEntry:false})?.mtimeMs;
+      if(!lock&&(!view.status?.sources||!shared||Date.now()-shared>8500&&fs.statSync(path.join(loc.data,'checked-v3'),{throwIfNoEntry:false})?.mtimeMs>shared))return {phase:'prior-writer'};
       const checked=Math.floor(status?.checked||shared||view.status.checked||0);
       const current={...view.status,...(status||{}),checked};
       const stale=Date.now()-checked;
       return {initialProject:null,...view,status:current,ready:!failed&&!!(lock||shared)&&!current.errors&&stale>=-50&&stale<8500,
-        uiMs:1700,frameSupport:true,engine:'3.2.0',role:lock?'writer':'reader'};
+        workerBuild,uiMs:1700,frameSupport:true,engine:'3.3.0',role:lock?'writer':'reader'};
     }catch(e){
       releaseReader();
       if(![5,6].includes(e.errcode))release();

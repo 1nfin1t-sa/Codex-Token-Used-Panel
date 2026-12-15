@@ -13,7 +13,7 @@ function snapshots(db){
     // string means "All projects", including after a refresh or reconnect.
     const auto=panelThread&&!Object.hasOwn(params,'project')&&!Object.hasOwn(params,'thread')?panelThread:null;
     const key=JSON.stringify([auto,params]);
-    if(cache.has(key))return cache.get(key);
+    if(cache.has(key)&&!(cache.get(key).compatibility?.nextCheck<=+now))return cache.get(key);
     let body;
     db.exec('BEGIN');
     // Existing V2 panels sent a thread field even for "all". Keep those

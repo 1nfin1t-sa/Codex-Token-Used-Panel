@@ -1,6 +1,6 @@
 {
   "name": "usage-local-v1",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "Local token usage panel",
   "license": "MIT",
   "requires_local_executor": true,

@@ -1,4 +1,5 @@
 'use strict';
+const io=require('./source');
 const fs=require('node:fs'),path=require('node:path');
 const {alias,hash}=require('./session-parser');
 // The first header alone defines the initial working directory. A child log may
@@ -22,11 +23,11 @@ function panelThread(meta){
 }
 function header(file,end,thread){
   if(!end||!thread)return null;
-  const fd=fs.openSync(file,'r'),buf=Buffer.alloc(16384),chunks=[];
+  const fd=io.openSync(file,'r'),buf=Buffer.alloc(16384),chunks=[];
   try{
     let pos=0;
     while(pos<Math.min(end,4*1024*1024)){
-      const n=fs.readSync(fd,buf,0,Math.min(end-pos,buf.length),pos);
+      const n=io.readSync(fd,buf,0,Math.min(end-pos,buf.length),pos);
       if(!n)break;
       pos+=n;
       const i=buf.subarray(0,n).indexOf(10);
@@ -39,6 +40,6 @@ function header(file,end,thread){
       break;
     }
     return null;
-  }finally{fs.closeSync(fd);}
+  }finally{io.closeSync(fd);}
 }
 module.exports={identify,header,panelThread};

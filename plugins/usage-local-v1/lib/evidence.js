@@ -1,4 +1,5 @@
 'use strict';
+const io=require('./source');
 // Separate metadata cursor. Never change the ledger, legacy clocks or parser
 // state. Decode only usage records and the outside of completed item envelopes.
 const fs=require('node:fs');
@@ -7,7 +8,7 @@ const num=n=>Number.isSafeInteger(n)&&n>=0?n:null;
 const calls=new Set(['function_call','custom_tool_call','local_shell_call','web_search_call','tool_search_call','image_generation_call']);
 const retries=new Set(['retry','error','stream_error','request_failed','turn_aborted']);
 function scan(file,start,end,state,save,stats,observe){
- const fd=fs.openSync(file,'r'),buf=Buffer.allocUnsafe(512*1024);
+ const fd=io.openSync(file,'r'),buf=Buffer.allocUnsafe(512*1024);
  let pos=start,parts=[],len=0;
  function row(){
    const ord=++state.line;
@@ -69,7 +70,7 @@ function scan(file,start,end,state,save,stats,observe){
  }
  try{
    while(pos<end){
-     const n=fs.readSync(fd,buf,0,Math.min(buf.length,end-pos),pos);
+     const n=io.readSync(fd,buf,0,Math.min(buf.length,end-pos),pos);
      if(!n)throw Error('Source changed');
      let a=0;
      while(a<n){
@@ -87,6 +88,6 @@ function scan(file,start,end,state,save,stats,observe){
      pos+=n;
    }
    if(len)throw Error('Uncommitted evidence');
- }finally{fs.closeSync(fd);}
+ }finally{io.closeSync(fd);}
 }
 module.exports={scan};

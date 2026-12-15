@@ -245,16 +245,100 @@ function projectOptions(projects){
   for(const name of names)counts.set(name,(counts.get(name)||0)+1);
   return projects.map(({project},i)=>[project,names[i]+(counts.get(names[i])>1?' · '+project.slice(0,6):'')]);
 }
+let requestedCheck=false;
+$('inspect').onclick=()=>{
+  $('compatibility').open=true;
+  $('settings').showModal();
+  $('compatibility').querySelector('summary').focus();
+};
+$('recheck').onclick=()=>{
+  requestedCheck=true;
+  $('recheck').disabled=true;
+  setTimeout(()=>{$('recheck').disabled=false;},5000);
+  reconnect();
+};
+function showCompatibility(v){
+  const c=v.compatibility,s=v.status;
+  const match=c&&v.bridgeBuild===Number(root.dataset.uiBuild)&&v.workerBuild===v.bridgeBuild&&v.bridgeVersion===root.dataset.uiVersion;
+  const notices=c?[...c.notices]:[];
+  if(!match)notices.push({level:'warning',title:'An earlier connection is active',detail:'Reopen Codex after your work to load matching components.'});
+  if(s.checked&&Date.now()-s.checked>8500)notices.push({level:'warning',title:'Showing previously indexed usage',detail:'The last index check is out of date.'});
+  notices.sort((a,b)=>['critical','warning','info'].indexOf(a.level)-['critical','warning','info'].indexOf(b.level));
+  const lead=notices[0],banner=$('warning');
+  const write=(id,t)=>{if($(id).textContent!==t)$(id).textContent=t;};
+  if(lead){
+    const critical=lead.level==='critical';
+    banner.dataset.level=lead.level;
+    $('notice').setAttribute('role',critical?'alert':'status');
+    write('headline',(critical?'!  ':lead.level==='info'?'ⓘ  ':'⚠  ')+lead.title);
+    write('explanation',lead.detail+(notices.length>1?' · '+(notices.length-1)+' more in details':''));
+    $('recheck').hidden=!match||lead.level==='info';
+  }
+  banner.hidden=!lead;
+  const stamp=t=>t?when(t):'Not available';
+  const fields=[
+    ['Host connection',match?'Matching builds':'Check versions'],
+    ['Codex App','Unknown'],['Codex CLI','Unknown'],['App Server','Unknown'],['MCP client',v.hostVersion||'Unknown'],
+    ['Bridge',v.bridgeVersion?v.bridgeVersion+' · Build '+v.bridgeBuild:'Unknown'],
+    ['Panel',root.dataset.uiVersion+' · Build '+root.dataset.uiBuild],
+    ['Worker build',v.workerBuild||'Unknown'],['Speed engine',v.speed?.version||'Unknown']
+  ];
+  if(c)fields.push(
+    ['Plugin',c.plugin+' · Build '+c.build],['Parser version',c.parser],['Format adapter',c.adapter],
+    ['Index schema',c.indexSchema],['Session CLI versions',c.sessionVersion],['Session schema',c.schemaVersion],
+    ['Session format',c.formatVersion],['Source availability',c.source],['Usage format',c.usageFormat],
+    ['Timing format',c.timingFormat],['Timing evidence',c.evidence],['Diagnostic schema',c.shape||'Unknown'],
+    ['SQLite user version',c.userVersion??'Unknown'],['Index',v.ready?c.index:'Delayed'],['Data integrity',c.integrity],
+    ['Affected scope',c.scope],['Recovery',c.recovery],['Files checked',n(c.files)],
+    ['Unrecognized events',n(c.counts.unknown||0)],['Missing or changed fields',n((c.counts.required||0)+(c.counts.structure||0)+(c.counts.partial||0))],
+    ['Invalid lines',n((c.counts.syntax||0)+(c.counts.oversize||0))],['Timing flags',n(c.timing)],
+    ['Unmatched activity',n(c.counts.activity||0)],['Excluded counter anomalies',n(c.shadowed)],
+    ['Matching secondary events',n(c.corroborated)],['Unattributed raw completions at scan',n(c.unassigned)],['Recovered records',n(c.recovered)],
+    ...(c.total?[['First affected event',stamp(c.earliest)],['Last affected event',stamp(c.latest)]]:[]),
+    ['Last source check',stamp(s.checked)],['Last successful usage insert',stamp(c.lastParse)],
+    ['Last verified usage',stamp(c.lastVerified)],['Last compatibility check',stamp(c.checked)]);
+  const markup=fields.map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+esc(v)+'</dd>').join('');
+  if($('facts').dataset.previous!==markup){$('facts').innerHTML=markup;$('facts').dataset.previous=markup;}
+  write('otherIssues',notices.map(x=>x.title+' — '+x.detail).join('\n'));
+}
+function health(v){
+  const s=v.status,x=s.sources,old=!s.checked||Date.now()-s.checked>8500;
+  const issues={missing:'missing',conflict:'conflicting copies',changing:'changing',replacing:'being replaced',
+    dictionary:'dictionary required',partial:'incomplete JSON line',invalid:'invalid event',truncated:'truncated',
+    damaged:'damaged',unreadable:'unreadable',trailing:'unexpected trailing data',unsupported:'Zstandard unavailable',
+    limit:'safety limit reached',storage:'temporary storage unavailable'};
+  const details=x?Object.entries(x.reasons).map(([k,count])=>n(count)+' '+(issues[k]||'unavailable')):[];
+  if(x?.discoveryErrors)details.push(n(x.discoveryErrors)+' discovery errors');
+  $('sources').textContent=x?[
+    n(x.plain)+' plain · '+n(x.compressed)+' compressed · '+n(x.archived)+' archived (included)',
+    n(x.done)+' compressed checked · '+n(x.pending)+' pending · '+n(x.restored)+' requests recovered',
+    n(x.duplicates)+' paired copies · '+n(x.converted)+' converted to compressed · '+n(x.materialized)+' returned to plain',
+    x.unsupported?'This Node runtime lacks Zstandard support. Update Node and reopen Codex.':'',
+    ...details,s.synced?'Last successful source scan '+when(s.synced):''
+  ].filter(Boolean).join(' · '):'';
+  const replacing=x?.reasons.replacing&&s.errors===x.reasons.replacing;
+  if(!s.checked)return ['Building the local index…'];
+  if(old)return ['The index writer has stopped updating. Showing the last available data.',true];
+  if(s.errors&&!replacing)return ['Usage may be incomplete for these filters. '+(details.join(' · ')||'A source could not be read.')+' See Settings and help.',true];
+  if(s.bad)return ['Some events could not be read. Totals may be incomplete.',true];
+  if(replacing)return ['Checking a session being replaced…'];
+  if(!v.ready)return ['The index is delayed or incomplete. Showing the last available data.',true];
+  if(x?.pending)return ['Restoring historical usage · '+n(x.done)+' of '+n(x.compressed)+' files'];
+  if(x?.catchingUp)return ['Updating local usage…'];
+  return [''];
+}
 function render(v){
   const {status:s,summary:a}=v;
   const stale=!v.ready||!s.checked||Date.now()-s.checked>8500;
-  $('state').className=stale||s.bad?'warn':'';
-  $('state').textContent=!s.checked?'Building the local index…':stale?'The index is delayed or incomplete. Showing the last available data.':s.bad?'Some events could not be read. Totals may be incomplete.':'';
+  showCompatibility(v);
+  const [notice,warn]=health(v);
+  $('state').className=warn?'warn':'';
+  $('state').textContent=notice;
   $('body').hidden=!s.checked;
   $('last').textContent=s.checked?'Last checked '+when(s.checked):'';
   if(s.checked)$('last').dateTime=new Date(s.checked).toISOString();
   $('diagnostics').textContent=itemsLabel(s.files,'file')+' · '+itemsLabel(s.bad,'invalid event')+' · '+itemsLabel(s.errors,'read error')+' · '+n(s.inherited)+' inherited events skipped · '+n(s.excluded)+' without individual usage · '+n(v.undated)+' undated';
-  if(v.speed?.analyzing&&!stale){
+  if(v.speed?.analyzing&&!stale&&!notice){
     const x=v.speed.progress;
     $('state').textContent=x?.pending?'Analyzing timing · '+n(x.total-x.pending)+' of '+n(x.total)+' files. Showing Legacy S3.':'Analyzing historical timing…';
   }
@@ -264,11 +348,12 @@ function render(v){
   options('project',projectOptions(v.projects||[]));
   options('model',v.models.map(m=>[m,m]));
   speedSummary(v.speed,a);
-  const sign=JSON.stringify([epoch,v.time,a,v.groups,v.detail,v.count]);
+  const sign=JSON.stringify([epoch,v.time,a,v.groups,v.detail,v.count,v.compatibility?.integrity]);
   if(prev===sign)return;prev=sign;
-  $('total').textContent=a.n?n(a.total_tokens):'0';
+  const uncertain=!a.n&&['Unknown','Incomplete or uncertain','Analyzing'].includes(v.compatibility?.integrity);
+  $('total').textContent=a.n?n(a.total_tokens):uncertain?'N/A':'0';
   $('hit').textContent=pct(a.rate);
-  $('summary').innerHTML=a.n?breakdowns(a):'<p class="empty">No usage for these filters.</p>';
+  $('summary').innerHTML=a.n?breakdowns(a):uncertain?'<p class="empty">No confirmed usage for these filters.</p>':'<p class="empty">No usage for these filters.</p>';
   if($('history').open&&v.count)renderHistory(v);
   if(v.sample&&v.sample.after>=openedAt&&a.indexed>=v.sample.after&&a.indexed<=v.sample.through&&
       a.n&&!document.hidden&&!stale&&monitor?.stamp!==v.sample.through){
@@ -305,6 +390,7 @@ async function refresh(){
     // Page zero requests only the summary. Older Bridges may also send rows.
     const args=$('history').open?{...p}:{...p,page:0,open:'',sub:1};
     if(autoProject)delete args.project;
+    if(requestedCheck){args.recheck=1;requestedCheck=false;}
     const v=await data(args);
     if(seq!==epoch)return;
     if(v?.phase==='prior-writer'){
@@ -329,7 +415,8 @@ async function refresh(){
     if(seq===epoch){
       failures++;interval=Math.min(12000,900*2**Math.min(4,failures-1));
       $('state').textContent=failures<8?'Connecting to the local index. Retrying automatically ('+failures+'/8)…':'Connection paused. Select Reconnect or reopen the plugin. Check that Node.js 24+ and the plugin are enabled.';
-      $('state').className='warn';$('body').hidden=true;$('retry').hidden=false;prev='';
+      if(!$('body').hidden)$('state').textContent+=' Showing previously indexed usage.';
+      $('state').className='warn';$('retry').hidden=false;prev='';
     }
   }finally{
     busy=false;$('sync').disabled=false;

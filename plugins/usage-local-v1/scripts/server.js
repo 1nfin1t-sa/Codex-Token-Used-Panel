@@ -4,7 +4,9 @@
 const fs=require('node:fs'),path=require('node:path');
 const {panelThread}=require('../lib/project');
 const {client}=require('../lib/client');
-const version=require('../package.json').version;
+const {version,build}=require('../package.json');
+const {version:readVersion}=require('../lib/integrity');
+let hostVersion=null;
 const resource='ui://local-usage/panel-v1.html',mimeType='text/html;profile=mcp-app';
 const descriptor={uri:resource,name:'Local Token Usage',mimeType};
 const annotations={readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false};
@@ -17,7 +19,7 @@ const tools=[
     {ui:{resourceUri:resource,visibility:['app']},'openai/ui':{entrypoints:[{type:'thread'},{type:'global'}]}}),
   tool('read_usage_view','Refresh local usage','Update the local SQLite index from read-only usage logs and return a private view to this panel.',{...empty,properties:{
     ...Object.fromEntries(['range','from','to','model','thread','project','open','calculation'].map(k=>[k,{type:'string',maxLength:128}])),
-    page:{type:'integer'},sub:{type:'integer'},frame:{type:'string',maxLength:32}
+    recheck:{type:'integer'},page:{type:'integer'},sub:{type:'integer'},frame:{type:'string',maxLength:32}
   }},{ui:{visibility:['app']}})];
 function html(){
   const read=f=>fs.readFileSync(path.join(__dirname,'../public',f),'utf8');
@@ -29,7 +31,7 @@ function result(method,p={}){
   switch(method){
     // This server implements the stateful MCP 2025-11-25 handshake.
     // Explicit method-not-found lets probing clients fall back to initialize.
-    case 'initialize':return {protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(p.protocolVersion)?p.protocolVersion:'2025-11-25',
+    case 'initialize':hostVersion=readVersion(p.clientInfo?.version);return {protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(p.protocolVersion)?p.protocolVersion:'2025-11-25',
       capabilities:{tools:{},resources:{}},serverInfo:{name:'local-usage',version}};
     case 'ping':return {};
     case 'tools/list':return {tools};
@@ -78,7 +80,7 @@ async function main(){
       if(m.method==='tools/call'&&m.params?.name==='read_usage_view'){
         const {args,thread}=request(m.params);
         const view=await c.read(args,thread);
-        msg.result={content:[],_meta:{view}};
+        msg.result={content:[],_meta:{view:{...view,bridgeBuild:build,bridgeVersion:version,hostVersion}}};
       }else msg.result=result(m.method,m.params);
     }catch(e){
       msg.error=e.message==='unsupported'?{code:-32601,message:'Method not found'}:{code:-32602,message:'Unavailable'};

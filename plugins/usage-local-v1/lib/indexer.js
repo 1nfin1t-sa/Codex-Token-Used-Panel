@@ -1,4 +1,5 @@
 'use strict';
+const io=require('./source'),{catalog}=require('./catalog');
 const fs=require('node:fs'),path=require('node:path');
 const {DatabaseSync}=require('node:sqlite');
 const {initClocks,clockWriter,CLOCK_VERSION}=require('./metrics');
@@ -31,19 +32,18 @@ function openIndex(file,timeout=5000) {
     'CREATE TABLE IF NOT EXISTS records AS SELECT '+columns.join(',')+',indexed FROM events WHERE 0;'+
     'CREATE UNIQUE INDEX IF NOT EXISTS uniqueRecord ON records(id); CREATE INDEX IF NOT EXISTS d ON records(ms);'+
     'CREATE INDEX IF NOT EXISTS t ON records(thread,turn);');
-  initClocks(db);speed.init(db);
+  initClocks(db);speed.init(db);require('./integrity').init(db);require('./catalog').init(db);
   return db;
   } catch (e) {db.close();throw e;}
 }
 function signature(file,end) {
-  const fd=fs.openSync(file,'r'),len=Math.min(512,end),b=Buffer.alloc(len*2);
-  try {fs.readSync(fd,b,0,len,0);fs.readSync(fd,b,len,len,end-len);} finally {fs.closeSync(fd);}
+  const fd=io.openSync(file,'r'),len=Math.min(512,end),b=Buffer.alloc(len*2);
+  try {io.readSync(fd,b,0,len,0);io.readSync(fd,b,len,len,end-len);} finally {io.closeSync(fd);}
   return hash(b);
 }
-function indexer(db,home) {
+function indexer(db,home,options={}) {
   const roots=['sessions','archived_sessions'].map(n=>path.join(home,n));
   const q=s=>db.prepare(s);
-  const old=q('SELECT * FROM cursors WHERE file=?');
   const save=q('INSERT OR REPLACE INTO cursors VALUES(?,?,?,?,?,?)');
   const add=q('INSERT OR IGNORE INTO events VALUES(?, '+columns.map(()=>'?').join(',')+',?)');
   const end=q('INSERT OR REPLACE INTO ends VALUES(?,?,?,?)');
@@ -52,11 +52,12 @@ function indexer(db,home) {
   const remember=q('INSERT OR IGNORE INTO mirrors VALUES(?,?)');
   const mirrored=q('SELECT 1 FROM mirrors WHERE pair=? LIMIT 1');
   const resetClock=['clockTurns','clockItems','clockRequests'].map(t=>q('DELETE FROM '+t+' WHERE file=?'));
-  const remove=[...resetClock,...['cursors','events','ends','mirrors','scopes'].map(t=>q('DELETE FROM '+t+' WHERE file=?'))];
   const writer=clockWriter(db);
   speed.init(db); // A legacy writer can supply an already-open pre-3.1 connection.
+  const registry=catalog(db,roots,options);
+  const audit=require('./integrity').monitor(db,options.adapter);
   const pending=speed.backfill(db,signature);
-  const extra=require('./extension').active(db,signature,home);
+  const extra=require('./extension').active(db,signature,home,!!options.fixed);
   let more=true,retryAfter=0;
   function advance(){
     if(Date.now()<retryAfter)return;
@@ -76,50 +77,53 @@ function indexer(db,home) {
   }
   const refreshSQL='INSERT OR IGNORE INTO records SELECT '+columns.join(',')+',indexed FROM events e WHERE ';
   const priority=" ORDER BY (source='token_usage_record') DESC, indexed";
-  const refresh=q(refreshSQL+visible+priority);
   // Compute visibility in RAM, then write *only* newly visible rows and
   // superseded legacy snapshots. A long thread should not rewrite its history
-  // for every append. File replacements still use the authoritative rebuild.
-  db.exec('CREATE TEMP TABLE delta AS SELECT * FROM records WHERE 0;CREATE UNIQUE INDEX temp.deltaId ON delta(id)');
+  // for every append. Confirmed history is protected from replacement.
+  db.exec('DROP TABLE IF EXISTS temp.delta;CREATE TEMP TABLE delta AS SELECT * FROM records WHERE 0;CREATE UNIQUE INDEX temp.deltaId ON delta(id)');
   const update=q(refreshSQL.replace('INTO records','INTO delta')+'e.thread=? AND '+visible+priority);
   const resetDelta=q('DELETE FROM delta');
   const clear=q('DELETE FROM records WHERE thread=? AND NOT EXISTS (SELECT 1 FROM delta d WHERE d.id=records.id AND d.source=records.source)');
   const commitDelta=q('INSERT OR IGNORE INTO records SELECT * FROM delta d WHERE NOT EXISTS (SELECT 1 FROM records r WHERE r.id=d.id)');
-  let known=new Map(),dirty=true,lastScan=0,failed=0,lastStatus=null,watching=false;
-  const watchers=new Map(),rootIds=new Map();
-  const touched=new Set();
+  let known=new Map(),dirty=true,lastScan=0,lastStat=0,lastStatus=null,watching=false;
+  const watchers=new Map(),rootIds=new Map(),touched=new Set();
   const watchKey=f=>process.platform==='win32'?f.toLowerCase():f;
-  // A missing tree is not evidence of deletion. Retain the committed rows
-  // unless the same source is already indexed under a new archive path.
-  let missing=[];
-  const missingFiles=()=>q('SELECT file,offset,signature FROM cursors').all().filter(x=>!known.has(x.file));
-  function relocated(item){
-    if(!item.offset)return false;
-    const copies=q('SELECT file FROM cursors WHERE offset=? AND file<>? AND signature=?').all(item.offset,item.file,item.signature);
-    // Same length and edge hashes alone do not prove an archive move.
-    // Never discard an indexed request, scope or timing row on that basis.
-    // Only use constant table names. Compare every persisted field except
-    // the source path key and local ingestion time.
-    return copies.some(x=>known.has(x.file)&&
-      ['events','ends','mirrors','scopes','clockTurns','clockRequests','clockItems'].every(t=>{
-        const cols=q('PRAGMA table_info('+t+')').all().map(r=>r.name)
-          .filter(n=>n!=='file'&&n!=='indexed').map(n=>'"'+n.replaceAll('"','""')+'"').join(',');
-        const select='SELECT '+cols+' FROM '+t+' WHERE file=?';
-        return !q('SELECT 1 FROM ('+select+' EXCEPT '+select+') LIMIT 1').get(item.file,x.file);
-      }));
+  const identity=q('SELECT thread,turn,ms,input_tokens,cached_input_tokens,output_tokens,reasoning_output_tokens,total_tokens FROM records WHERE id=?');
+  const eventsFor=q('SELECT id FROM events WHERE file=? AND source=?');
+  const recordFor=q('SELECT id FROM events WHERE file=? AND id=? AND source=?');
+  // V3.2 did not retain a middle hash. A format change on that first pass
+  // must reproduce the stored usage identities, values, line count and scope.
+  function verifyLegacy(key,f,prev){
+    const s=initial(f),a=JSON.parse(prev.state),ids=new Set();
+    const pos=parseTail(f,0,prev.offset,s,r=>{
+      if(r.mirror)return false;
+      if(r.source==='token_usage_record'){
+        if(!recordFor.get(key,r.id,r.source))throw io.fault('conflict');
+        const was=identity.get(r.id);
+        if(was&&Object.keys(was).some(k=>was[k]!==r[k]))throw io.fault('conflict');
+        ids.add(r.id);
+      }
+      return true;
+    },()=>{});
+    if(s.line!==a.line||s.thread!==a.thread||s.bad!==a.bad||pos!==prev.offset||
+       eventsFor.all(key,'token_usage_record').some(x=>!ids.has(x.id)))throw io.fault('conflict');
+    const saved=q('SELECT project FROM scopes WHERE file=?').get(key);
+    if(saved&&saved.project!==(header(f,prev.offset,s.thread)?.key??null))throw io.fault('conflict');
   }
-  let lastStat=0;
-  function discover() {
-    const list=new Map(); let errors=0;
-    for(const dir of roots){
-      if(!fs.existsSync(dir))continue;
-      if(fs.lstatSync(dir).isSymbolicLink()){errors++;continue;}
-      for(const f of walkFiles(dir,n=>/^rollout-[\w.-]+\.jsonl$/i.test(path.basename(n)),[],()=>errors++))
-        list.set(hash(SESSION_PARSER_VERSION+'|'+f),f);
+  function prefix(a,prev){
+    const {e,f,st,format}=a,record=e.saved;
+    if(!prev)return;
+    if(st.size<prev.offset||signature(f,prev.offset)!==prev.signature)throw io.fault('conflict');
+    if(!record){
+      if(format==='zstd'||st.size!==prev.size&&st.size<=prev.offset)verifyLegacy(e.key,f,prev);
+      return;
     }
-    if(!errors)known=list;
-    else for(const [k,f] of list)known.set(k,f);
-    failed=errors;lastScan=Date.now();dirty=false;
+    const saved=JSON.parse(record.proof);
+    const append=record.format==='plain'&&format==='plain'&&record.identity===st.dev&&
+      st.size>record.logical&&record.physical===e.physical&&record.offset===prev.offset;
+    if(record.offset>prev.offset||io.proof(f,record.offset,append?saved:null).digest!==saved.digest)
+      throw io.fault('conflict');
+    return saved;
   }
   function syncRoots(){
     for(const dir of roots){
@@ -142,50 +146,59 @@ function indexer(db,home) {
     }
   }
   function watch(){watching=true;syncRoots();}
+  let backlog=false,remaining=0;
   function tick(force=false,interval=45000){
+    const startCheck=Date.now();
     if(watching)syncRoots();
     const uncovered=watching&&roots.some(dir=>rootIds.get(dir)&&!watchers.has(dir));
-    const full=force||dirty||Date.now()-lastScan>=(uncovered?2800:interval)||Date.now()<lastScan;
-    if(full)discover();
-    let errors=failed,changed=0,bytes=0;
-    const startCheck=Date.now();
-    const candidates=[],modified=new Set(),migration=[];
-    const scan=full||!watchers.size||startCheck-lastStat>=2600;
-    if(scan)lastStat=startCheck;
-    let rebuild=false;
-    for(const [key,f] of known){
-      if(!scan&&!touched.has(watchKey(f)))continue;
+    const full=force||dirty||startCheck-lastScan>=(uncovered?2800:interval)||startCheck<lastScan;
+    if(full){registry.discover();lastScan=startCheck;dirty=false;}
+    const scan=full||backlog||!watchers.size||startCheck-lastStat>=2600||registry.waiting()>0;
+    if(!scan&&!touched.size&&lastStatus&&!lastStatus.errors){
+      const advancing=more;if(more)advance();extra.step(known,advancing);
+      lastStatus={...lastStatus,startCheck,checked:Date.now(),elapsed:Date.now()-startCheck};
+      if(!lastStatus.bad&&!lastStatus.sources.pending&&!lastStatus.sources.catchingUp)lastStatus.synced=lastStatus.checked;
+      return {...lastStatus,bytes:0,changed:0};
+    }
+    lastStat=startCheck;touched.clear();backlog=false;remaining=0;
+    const needs=registry.start(),files=registry.files(),candidates=[],modified=new Set(),addedIds=new Map(),migration=[];
+    for(const key of audit.needs())needs.add(key);
+    const cursors=new Map(q('SELECT * FROM cursors').all().map(x=>[x.file,x]));
+    known=new Map();
+    for(const e of files.values()){
+      const prev=cursors.get(e.key);
       try{
-        const st=fs.lstatSync(f);if(!st.isFile()||st.isSymbolicLink()){errors++;continue;}
-        const prev=old.get(key);
-        if(!prev||st.size!==prev.size||st.mtimeMs!==prev.stamp)candidates.push({key,f,st,prev});
-        else if(full&&staleClock(prev))candidates.push({key,f,st,prev,backfill:true});
-        else if(full&&!hasScope.get(key))migration.push({key,f,prev});
-      }catch{dirty=true;errors++;}
+        const backfill=prev&&staleClock(prev);
+        const r=registry.resolve(e,prev,needs.has(e.key)||backfill);
+        if(!r)continue;
+        if(r.f)known.set(e.key,r.f);
+        if(!r.stable)candidates.push({...r,key:e.key,prev,backfill});
+        else if(prev&&!hasScope.get(e.key)&&r.f)migration.push({key:e.key,f:r.f,prev});
+      }catch(err){registry.fail(e.key,err.kind||'unreadable',e.ver);}
     }
-    touched.clear();
-    if(full)missing=missingFiles();
-    const gone=full&&!errors&&known.size?missing:[];
-    const now=Date.now();
-    if(!candidates.length&&!gone.length&&!migration.length&&!missing.length&&lastStatus&&!errors&&!lastStatus.errors&&!full){
-      const advancing=more;
-      if(more)advance();
-      extra.step(known,advancing);
-      lastStatus={...lastStatus,startCheck,checked:now,elapsed:now-startCheck};
-      return {...lastStatus,changed:0,bytes:0};
-    }
-    const previous=lastStatus||{};
-    const priorCount=q('SELECT COUNT(*) n FROM records').get().n;
+    // Process live changes first. Bound a cold pass to whole-file commits.
+    candidates.sort((a,b)=>Number(!!b.prev&&b.st.size>b.prev.size)-Number(!!a.prev&&a.st.size>a.prev.size));
+    const previous=lastStatus||{},priorCount=q('SELECT COUNT(*) n FROM records').get().n;
+    let changed=0,bytes=0,reanalyzed=0,migrationBytes=0,now=Date.now();
     db.exec('BEGIN IMMEDIATE');
     try{
       for(const {key,f,prev} of migration)mapFile(key,f,prev.offset,JSON.parse(prev.state).thread);
-      let reanalyzed=0,migrationBytes=0;
-      for(const {key,f,st,prev,backfill} of candidates){
+      for(const a of candidates){
+        if(options.budget&&changed&&Date.now()-now>=options.budget&&a.format==='plain'&&!a.awaiting){
+          backlog=true;remaining++;continue;
+        }
+        let {key,prev,f,st,e}=a;
         db.exec('SAVEPOINT singleFile');
-        try {
-          const append=prev && (backfill||prev.size<st.size) && prev.offset<=st.size && signature(f,prev.offset)===prev.signature;
-          const state=append?JSON.parse(prev.state):initial(f), start=append?prev.offset:0;
-          if(prev&&!append){pending.reset(key);extra.reset(key);rebuild=true;for(const stmt of remove)stmt.run(key);}
+        try{
+          let prior;
+          try{prior=prefix(a,prev);}catch(error){
+            if(error.kind!=='conflict'||e.key===e.physical||cursors.has(e.physical))throw error;
+            // A different source at an archive candidate must not erase the absent original.
+            registry.fail(e.key,'conflict',e.ver);
+            prev=null;key=e.physical;known.set(key,f);
+          }
+          const append=!!prev,state=append?JSON.parse(prev.state):initial(f),start=append?prev.offset:0;
+          a.priorFormat=prev?'plain':null;
           const clock=writer(key);
           if(append&&staleClock(prev)){
             pending.reset(key);extra.reset(key);
@@ -196,7 +209,7 @@ function indexer(db,home) {
             state.clock=t.clock;state.clockBad=t.clockBad;
             reanalyzed++;migrationBytes+=start;
           }
-          const offset=parseTail(f,start,st.size,state,r=>{
+          const emit=r=>{
             // Save only the hash of a mirrored cumulative UI snapshot. Hours
             // later the same counter can be replayed under a different turn.
             if(r.mirror){
@@ -205,34 +218,59 @@ function indexer(db,home) {
             }
             if(r.source==='token_count' && r.pair && mirrored.get(r.pair))return false;
             const inserted=add.run(key,...columns.map(c=>r[c]??null),Date.now()).changes;
-            if(inserted)modified.add(r.thread);
+            if(inserted){
+              modified.add(r.thread);
+              if(a.format==='zstd'&&!identity.get(r.id)&&!addedIds.has(r.id))addedIds.set(r.id,key);
+            }
             return inserted && (r.source==='token_usage_record'||!seen.get(key,r.thread,r.turn));
-          },(thread,turn,status)=>end.run(key,thread,turn,status),clock.observe);
+          };
+          const review=audit.begin(key,f,start,emit,e.saved);
+          const offset=parseTail(f,start,st.size,state,emit,(thread,turn,status)=>end.run(key,thread,turn,status),clock.observe,false,review.hook);
+          review.finish(offset);
           clock.flush();
           state.clockV=CLOCK_VERSION;state.clockOffset=offset;
-          if(prev&&!append&&(!offset||state.bad>0&&!state.header))throw Error('incomplete replacement');
           if(!append||!prev.offset||!hasScope.get(key))mapFile(key,f,offset,state.thread);
-          save.run(key,offset,st.mtimeMs,st.size,signature(f,offset),JSON.stringify(state));
+          if(a.format==='zstd'&&offset!==st.size)throw io.fault('partial');
+          if(a.format==='zstd'&&state.bad>(prev?JSON.parse(prev.state).bad:0))throw io.fault('invalid');
+          const proof=io.proof(f,offset,prior);
+          registry.validate(a);
+          if(!prev||offset!==prev.offset||a.backfill||prev.size!==st.size||prev.stamp!==st.stamp)
+            save.run(key,offset,st.stamp,st.size,signature(f,offset),JSON.stringify(state));
+          registry.save(a,key,offset,proof,0);
           db.exec('RELEASE singleFile');changed++;bytes+=st.size-start;
-        }catch{db.exec('ROLLBACK TO singleFile; RELEASE singleFile');errors++;}
-      }
-      if(gone.length){
-        for(const item of gone){
-          if(!relocated(item))continue;
-          for(const stmt of remove)stmt.run(item.file);
-          changed++;
+          if(a.conflict)registry.fail(key,'conflict',e.ver);else registry.ok(key);
+        }catch(err){
+          db.exec('ROLLBACK TO singleFile; RELEASE singleFile');
+          if([5,6].includes(err.errcode))throw err;
+          if(options.strict)throw err;
+          if(err.kind==='conflict'&&prev&&a.format==='plain'&&!e.z){
+            // A copy with a different header makes the thread's directory ambiguous.
+            const thread=JSON.parse(prev.state).thread;
+            if(q('SELECT 1 FROM scopes WHERE thread=? AND file<>?').get(thread,key)&&header(f,st.size,thread))mapFile(key,f,st.size,thread);
+          }
+          registry.fail(e.key,err.kind||'unreadable',e.ver);
         }
-        missing=missingFiles();
       }
-      errors+=missing.length;
+      const gone=[];
+      for(const c of cursors.values()){
+        if(files.has(c.file))continue;
+        const source=q('SELECT proof FROM sources33 WHERE file=?').get(c.file);
+        const same=source&&q('SELECT file FROM sources33 WHERE proof=? AND offset=? AND file<>?').all(source.proof,c.offset,c.file);
+        if(c.offset&&same?.some(x=>files.has(x.file)&&!registry.failed(x.file)))continue;
+        gone.push(c);
+      }
       if(changed){
-        if(rebuild||gone.length||modified.size>10){
-          db.exec('DELETE FROM records');refresh.run();
-        }else for(const id of modified){
+        for(const id of modified){
           resetDelta.run();update.run(id);clear.run(id);commitDelta.run();
         }
+        const newlyVisible=new Map();
+        for(const [id,file] of addedIds)if(identity.get(id))newlyVisible.set(file,(newlyVisible.get(file)||0)+1);
+        for(const [file,count] of newlyVisible)q('UPDATE sources33 SET restored=restored+? WHERE file=?').run(count,file);
         meta.run('revision',String(Date.now()));
       }
+      const sources=registry.health(gone);
+      sources.catchingUp=remaining;
+      const errors=sources.unavailable;
       // Bound the latency of a newly appended, complete event by the previous
       // stat pass and the end of this transaction. Ignore startup and migrations.
       if(changed && !full && !errors && previous.startCheck && startCheck-previous.startCheck<8000 &&
@@ -240,24 +278,44 @@ function indexer(db,home) {
          q('SELECT COUNT(*) n FROM records').get().n>priorCount){
         meta.run('sample',JSON.stringify({after:previous.startCheck,through:Date.now()}));
       }
-      const states=q('SELECT state FROM cursors').all().map(x=>JSON.parse(x.state));
-      const clockPending=states.filter(s=>s.clockV!==CLOCK_VERSION).length;
+      const states=!changed&&lastStatus?[{...lastStatus,clockV:CLOCK_VERSION}]:q('SELECT state FROM cursors').all().map(x=>JSON.parse(x.state));
+      const clockPending=!changed&&lastStatus?lastStatus.clockPending:states.filter(s=>s.clockV!==CLOCK_VERSION).length;
       if(!clockPending&&!errors&&(!lastStatus||changed)&&q("SELECT value FROM info WHERE key='clockVersion'").get()?.value!==String(CLOCK_VERSION))meta.run('clockVersion',String(CLOCK_VERSION));
       if(reanalyzed)meta.run('clockMigration',JSON.stringify({reanalyzed,migrationBytes,elapsed:Date.now()-now}));
-      const sum=k=>states.reduce((n,s)=>n+s[k],0);
-      const status={startCheck,clockPending,checked:Date.now(),files:known.size,errors:errors+(!known.size&&states.length?1:0),bad:sum('bad'),
-        excluded:sum('excluded'),inherited:sum('inherited'),elapsed:Date.now()-now};
+      const sum=k=>states.reduce((n,s)=>n+(s[k]||0),0);
+      const complete=!errors&&!sources.pending&&!remaining&&!sum('bad');
+      const status={startCheck,clockPending,checked:Date.now(),files:files.size,errors,bad:sum('bad'),
+        excluded:sum('excluded'),inherited:sum('inherited'),elapsed:Date.now()-startCheck,sources};
       const stored=lastStatus||JSON.parse(q("SELECT value FROM info WHERE key='status'").get()?.value||'{}');
-      if(changed||migration.length||status.errors!==stored.errors)meta.run('status',JSON.stringify(status));
+      status.synced=complete?status.checked:(stored.synced||null);
+      if(changed||migration.length||errors!==stored.errors||JSON.stringify(sources)!==JSON.stringify(stored.sources))meta.run('status',JSON.stringify(status));
       db.exec('COMMIT');lastStatus=status;
-      const advancing=changed||more||full;
+      if(changed)registry.reload();
+      const advancing=changed||more||full||needs.size;
       if(advancing){try{advance();}catch{more=true;retryAfter=Date.now()+45000;}}
       extra.step(known,advancing);
+      registry.finish();
+      if(backlog||sources.pending&&changed)options.notify?.();
       return {...status,changed,bytes};
-    }catch(e){db.exec('ROLLBACK');throw e;}
+    }catch(err){if(db.isTransaction)db.exec('ROLLBACK');dirty=true;throw err;}
   }
-  return {tick,watch,close:()=>{
-    watching=false;watchers.forEach(w=>w.close());watchers.clear();rootIds.clear();
+  async function drain(){
+    let s,total=0,ms=0,maxBatch=0,steps=0;
+    const t=performance.now();
+    do{
+      if(++steps>Math.max(3000,registry.files().size*4+100))throw Error('Recovery did not settle');
+      const start=performance.now();
+      s=tick(steps===1);total+=s.bytes;
+      maxBatch=Math.max(maxBatch,performance.now()-start);
+      await registry.idle();
+      if(options.progress)options.progress(s);
+    }while(s.sources.pending||backlog||(!s.errors&&(more||q('SELECT 1 FROM queue32 LIMIT 1').get()||
+      q('SELECT 1 FROM cursors a LEFT JOIN cursor32 b USING(file) WHERE a.offset IS NOT b.offset OR a.signature IS NOT b.signature LIMIT 1').get())));
+    ms=performance.now()-t;
+    return {...s,total,ms,maxBatch,steps,...registry.stats,...audit.stats};
+  }
+  return {tick,watch,drain,recheck(){registry.retry();extra.retry();dirty=true;},audit:audit.stats,stats:registry.stats,close:()=>{
+    registry.close();watching=false;watchers.forEach(w=>w.close());watchers.clear();rootIds.clear();
   }};
 }
 module.exports={openIndex,indexer,signature};

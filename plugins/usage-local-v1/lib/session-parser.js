@@ -1,4 +1,6 @@
 'use strict';
+const {isUtf8}=require('node:buffer');
+const io=require('./source');
 // Derived from codex-monitor 0.6.4 lib/session-parser.js. MIT, see LICENSE.
 // Cursor state is serializable and contains no text, locations or raw messages.
 const fs = require('node:fs');
@@ -29,9 +31,9 @@ function normalizeUsage(u = {}) {
   };
 }
 function usageTuple(u) { return fields.map(k => u?.[k] == null ? '?' : u[k]).join('/'); }
-function timestampMs(value) { const ms = typeof value==='string' ? Date.parse(value) : NaN; return Number.isFinite(ms) ? ms : null; }
+function timestampMs(value) { const ms = typeof value==='string' && /^\d{4}-\d\d-\d\d[T ]\d\d:\d\d/.test(value) ? Date.parse(value) : NaN; return Number.isFinite(ms) ? ms : null; }
 function hash(value) { return crypto.createHash('sha256').update(value).digest('hex'); }
-function fileSessionId(file) { return path.basename(file).match(/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\.jsonl$/i)?.[1] || path.basename(file, '.jsonl'); }
+function fileSessionId(file) { file=file.name||file; return path.basename(file).match(/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\.jsonl$/i)?.[1] || path.basename(file, '.jsonl'); }
 function alias(id) {
   if(typeof id!=='string'||!id) return null;
   return /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)
@@ -54,11 +56,12 @@ function resetTiming(s,ms,basis) {
 function initial(file) {
   return {line:0,thread:alias(fileSessionId(file)),header:false,turn:null,model:null,bad:0,inherited:0,excluded:0};
 }
-function consume(s,row,emit,finish,observe) {
+function consume(s,row,emit,finish,observe,guard) {
   const p=row?.payload;
-  if(!p || typeof p!=='object')return;
+  if(!p || typeof p!=='object'||Array.isArray(p)){guard?.row(s,row,timestampMs(row?.timestamp),null);return;}
   const ms=timestampMs(row.timestamp), event=row.type==='event_msg'?p.type:null;
   if(row.type==='session_meta'){
+    guard?.row(s,row,ms,event);
     if(!s.header) {
       s.header=true;
       s.thread=alias(p.id||p.thread_id)||s.thread;
@@ -69,11 +72,13 @@ function consume(s,row,emit,finish,observe) {
     return;
   }
   const ledger=row.type==='token_usage_record', counter=event==='token_count';
-  const foreign=p.thread_id && alias(p.thread_id)!==s.thread;
+  const foreign=typeof p.thread_id==='string'&&p.thread_id&&alias(p.thread_id)!==s.thread;
+  if(foreign&&!s.child&&(ledger||counter))guard?.bad(s,'foreign');
   if(s.line<=s.boundary || foreign || (s.child && !s.boundary && ms!=null && s.created!=null && ms<s.created)) {
     if(ledger||counter)s.inherited++;
     return;
   }
+  if(guard&&!guard.row(s,row,ms,event)){s.excluded++;return;}
   if(!ledger&&!counter)observe?.(s,row,ms,event);
   if(event==='task_started') {
     const nextTurn=alias(p.turn_id);
@@ -120,6 +125,7 @@ function consume(s,row,emit,finish,observe) {
       ms,source:ledger?'token_usage_record':'token_count',duration,basis:duration?s.basis:null,
       ...u,issues:warnings(u,ms)};
     // Record legacy counters separately so a later ledger can supersede them even across restarts.
+    if(guard&&!guard.record(s,p,r)){s.excluded++;return;}
     if(ledger)observe?.(s,row,ms,event,r);
     if(emit(r)&&!mirror) resetTiming(s,null,null);
   }
@@ -149,12 +155,12 @@ function metadataRow(buf){
 
 // Read only complete JSONL lines. Keep the unfinished suffix on disk, not in the DB.
 // Discard oversized base64/tool payloads without building giant strings.
-function parseTail(file,from,until,s,emit,finish,observe,clocksOnly=false) {
-  const fd=fs.openSync(file,'r'), buf=Buffer.alloc(256*1024);
+function parseTail(file,from,until,s,emit,finish,observe,clocksOnly=false,guard=null) {
+  const fd=io.openSync(file,'r'), buf=Buffer.alloc(256*1024);
   let pos=from,committed=from,pieces=[],bytes=0;
   try {
     while(pos<until){
-      const n=fs.readSync(fd,buf,0,Math.min(buf.length,until-pos),pos);
+      const n=io.readSync(fd,buf,0,Math.min(buf.length,until-pos),pos);
       if(!n)throw Error('source changed');
       let a=0;
       while(a<n){
@@ -164,6 +170,8 @@ function parseTail(file,from,until,s,emit,finish,observe,clocksOnly=false) {
         else if(!pieces.length)pieces.push(Buffer.from(buf.subarray(a,Math.min(a+1024,b))));
         if(complete){
           s.line++;
+          guard?.start(committed,pos+b+1);
+          function accept(row){consume(s,guard?guard.decode(row):row,emit,finish,observe,guard);}
           const prefix=(pieces[0]?.length>=256?pieces[0]:Buffer.concat(pieces.slice(0,2))).toString('utf8',0,256);
           const skip=/"type"\s*:\s*"(?:response_item|event_msg)".*?"payload"\s*:\s*\{\s*"type"\s*:\s*"(?:function_call_output|custom_tool_call_output|function_call|custom_tool_call|reasoning|user_message|agent_message|exec_command_end|exec_command_begin)"/.test(prefix);
           const envelope=/"type"\s*:\s*"([a-z_]+)"/.exec(prefix)?.[1];
@@ -171,17 +179,17 @@ function parseTail(file,from,until,s,emit,finish,observe,clocksOnly=false) {
             if(s.clock&&!s.clock.sealed)s.clock.unsafe=true;
           } else if(clocksOnly&&envelope==='response_item'&&!skip&&/"payload"\s*:\s*\{\s*"type"\s*:\s*"message"/.test(prefix)){
             consume(s,{timestamp:prefix.match(/"timestamp"\s*:\s*"([^"]+)"/)?.[1],type:envelope,payload:{type:'message',role:prefix.match(/"role"\s*:\s*"(\w+)"/)?.[1]}},emit,finish,observe);
-          } else if(skip) {
+          } else if(skip&&(!guard||bytes>4*1024*1024||bytes>16384&&prefix.includes('"timestamp"'))) {
             const [kind,item]=Array.from(prefix.matchAll(/"type"\s*:\s*"([a-z_]+)"/g),x=>x[1]);
-            consume(s,{timestamp:prefix.match(/"timestamp"\s*:\s*"([^"]+)"/)?.[1],type:kind,payload:{type:item}},emit,finish,observe);
+            consume(s,{timestamp:prefix.match(/"timestamp"\s*:\s*"([^"]+)"/)?.[1],type:kind,payload:{type:item}},emit,finish,observe,guard);
           } else if(bytes>4*1024*1024){
-            if(!prefix.includes('"response_item"') && !prefix.includes('"compacted"'))s.bad++;
+            if(!prefix.includes('"response_item"') && !prefix.includes('"compacted"')){s.bad++;guard?.bad(s,'oversize');}
             if(s.clock&&!s.clock.sealed)s.clockBad=true;
             resetTiming(s,null,null);
           } else if(bytes) {
             let row;
-            try {const buf=Buffer.concat(pieces);row=envelope==='event_msg'&&prefix.includes('"item_completed"')?metadataRow(buf):JSON.parse(buf.toString('utf8'));} catch {s.bad++;if(s.clock&&!s.clock.sealed)s.clockBad=true;resetTiming(s,null,null);}
-            if(row)consume(s,row,emit,finish,observe);
+            try {const buf=Buffer.concat(pieces);if(!isUtf8(buf))throw Error('Invalid UTF-8');row=envelope==='event_msg'&&prefix.includes('"item_completed"')?metadataRow(buf):JSON.parse(buf.toString('utf8'));} catch {s.bad++;guard?.bad(s,'syntax');if(s.clock&&!s.clock.sealed)s.clockBad=true;resetTiming(s,null,null);}
+            if(row)accept(row);else if(row!==undefined)guard?.bad(s,'envelope');
           }
           committed=pos+b+1;pieces=[];bytes=0;
         }
@@ -189,7 +197,7 @@ function parseTail(file,from,until,s,emit,finish,observe,clocksOnly=false) {
       }
       pos+=n;
     }
-  } finally {fs.closeSync(fd);}
+  } finally {io.closeSync(fd);}
   return committed;
 }
 module.exports={SESSION_PARSER_VERSION,parseTail,walkFiles,normalizeUsage,initial,hash,alias,warnings,fields,metadataRow};

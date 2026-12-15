@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-ui-version="3.2.0" data-ui-build="1"><head>
+<html lang="en" data-ui-version="3.3.0" data-ui-build="2"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark"><title>Local Token Usage</title>
 <link rel="stylesheet" href="/style.css">
@@ -11,6 +11,10 @@
   <button id="sync" class="icon" aria-label="Refresh" title="Refresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8.2 8.2 0 1 0-.8 6M20 4v6h-6"/></svg></button>
   <button id="about" class="icon" aria-label="Settings and help" title="Settings and help"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg></button>
 </header>
+<section id="warning" hidden aria-labelledby="headline">
+ <div id="notice" role="status" aria-atomic="true"><strong id="headline"></strong><div id="explanation"></div></div>
+ <div class="actions"><button id="inspect" aria-haspopup="dialog">View details</button><button id="recheck">Check again</button></div>
+</section>
 <section id="filters" aria-label="Filters">
  <label class="pick"><span>Date</span><select id="range"><option value="today">Today</option><option value="week">Last 7 days</option><option value="all">All dates</option><option value="custom">Custom</option></select></label>
  <label class="pick"><span>Model</span><select id="model"><option value="">All models</option></select></label>
@@ -47,6 +51,12 @@
  <p id="themeNote"></p>
  <label class="pick"><span>Generation speed calculation</span><select id="calculation"><option value="hybrid">Hybrid (Recommended)</option><option value="legacy">Legacy S3</option></select></label>
  <p id="engineNote"></p>
+ <details id="compatibility">
+  <summary>Compatibility</summary>
+  <p id="otherIssues"></p>
+  <dl id="facts"></dl>
+  <p>Source checks cover the local index. Data integrity reflects the selected filters. Usage times can stay unchanged while idle. Low speed coverage alone does not indicate missing usage. Raw completions without a matching ledger entry or a reliable thread and turn can belong to another session. Their coverage is unknown.</p>
+ </details>
  <h3>Project on open</h3>
  <p id="projectNote"></p>
  <h3>Speed details</h3>
@@ -66,7 +76,7 @@
  <p>Local timing can include buffering. Pending waits for more evidence. N/A means no eligible timing. A small sample may not represent other requests. Turn estimates require complete coverage and never count as request samples.</p>
  <p>Turn TTFT counts once per matching turn. Request throughput uses the previous timing window including the initial wait, up to ten minutes. Message rate uses only the latest timed assistant item in a turn. Both are separate diagnostics.</p>
  <h3>Local index</h3>
- <p id="diagnostics"></p><p id="lag"></p>
+ <p id="diagnostics"></p><p id="sources"></p><p id="lag"></p>
  <h3>Local Token Usage</h3><p>Panel <span id="revision"></span> · Based on falyx6851-byte/codex-monitor 0.6.4 (MIT). This independent local tool does not measure billing or subscription limits.</p>
 </dialog>
 </body></html>

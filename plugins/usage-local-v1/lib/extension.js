@@ -4,12 +4,12 @@ const {writer}=require('./ledger32');
 const {processor}=require('./reconcile');
 // Called from the one Worker holding writer.sqlite. A disconnected or busy
 // diagnostic source must never block the token ledger or legacy speed.
-function active(db,signature,home){
+function active(db,signature,home,frozen=false){
  const ledger=writer(db,signature),queue=processor(db);
  let next=0,delay=0,retry=0,busy=true;
  function step(known,changed=false){
   const now=Date.now();
-  if(now>=next||next-now>60000){
+  if(!frozen&&(now>=next||next-now>60000)){
    try{
     const r=collect(db,home);
     if(r.inserted)busy=true;
@@ -25,6 +25,6 @@ function active(db,signature,home){
   try{busy=queue.batch().pending>0||pending;}
   catch{busy=true;retry=now+30000;}
  }
- return {step,reset:ledger.reset};
+ return {step,retry(){next=0;retry=0;},reset:ledger.reset};
 }
 module.exports={active};

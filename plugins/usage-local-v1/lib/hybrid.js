@@ -1,7 +1,7 @@
 'use strict';
 // Pure request-level timing. Raw clocks and the legacy numerator are immutable.
 const {validClock,MIN_WINDOW_MS}=require('./metrics');
-const version='3.2.0';
+const version='3.3.0';
 const valid=x=>Number.isSafeInteger(x)&&x>=0;
 function union(intervals){
  const list=intervals.map(([a,b])=>{

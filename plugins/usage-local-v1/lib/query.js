@@ -7,7 +7,7 @@ const group="thread||'/'||COALESCE(turn,id)";
 const aggregate=['COUNT(*) n','MAX(ms) last','MIN(ms) first','MAX(indexed) AS "indexed"',
   'COUNT(duration) samples','SUM(duration) durationMs','SUM(CASE WHEN duration>0 AND output_tokens>=0 THEN output_tokens END) timedOutput',
   'SUM(CASE WHEN duration>0 AND output_tokens>=0 THEN duration END) timedMs',
-  ...fields.map(k=>'CASE WHEN COUNT('+k+')=COUNT(*) THEN SUM('+k+') END '+k),
+  ...fields.map(k=>'CASE WHEN COUNT('+k+')=COUNT(*) AND TOTAL(abs('+k+'))<=9007199254740991 THEN TOTAL('+k+') END '+k),
   "SUM(CASE WHEN issues!='' THEN 1 ELSE 0 END) warnings",
   "GROUP_CONCAT(DISTINCT model) models"].join(',');
 function calculate(r) {
@@ -119,9 +119,13 @@ function speeds(db,where,args,calculation,ready){
   }
   // Group before joining. Only a full matched turn contributes a turn rate.
   const waits=[],turns={completed:0,eligible:0,partial:0,ms:0,tokens:0,last:null};
+  // An identical archive is a second path, not a second turn. Distinct
+  // proofs (or a pre-3.3 database) still use conservative copy handling.
+  const copies=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sources33'").get()
+    ?'count(DISTINCT coalesce((SELECT proof FROM sources33 b WHERE b.file=t.file),t.file))':'count(*)';
   const groups=db.prepare('WITH m AS (SELECT thread,turn,count(*) n'+where+
     ' AND turn IS NOT NULL GROUP BY thread,turn) SELECT m.n,min(t.validWait) wait,count(distinct t.validWait) nw,'+
-    "max(t.status='task_complete') done,max(t.finish) finish,count(*) copies,min(coalesce(v.n,y.n)) size,min(coalesce(v.output,y.output)) tokens,min(coalesce(v.ms,y.ms)) ms,"+
+    "max(t.status='task_complete') done,max(t.finish) finish,"+copies+" copies,min(coalesce(v.n,y.n)) size,min(coalesce(v.output,y.output)) tokens,min(coalesce(v.ms,y.ms)) ms,"+
     '(SELECT count(*) FROM records x WHERE x.thread=m.thread AND x.turn=m.turn) whole '+
     'FROM m JOIN clockTurns t USING(thread,turn) LEFT JOIN speedTurns v USING(file,thread,turn) '+
     'LEFT JOIN turn32 y ON y.file=t.file AND y.thread=t.thread AND y.turn=t.turn'+clean('y')+
@@ -212,7 +216,7 @@ function query(db,p={},now=new Date(),{listThreads=true}={}){
       detail={...entry,key:p.open,items,total,sub};
     }
   }
-  return {status,speed,time,page,limit,groups,detail,count,revision:info.revision,sample,
+  return {compatibility:require('./compatibility').assess(db,status,p,time,+now),status,speed,time,page,limit,groups,detail,count,revision:info.revision,sample,
     timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,
     summary:calculate(one('SELECT '+aggregate+where,...args)),
     undated:one('SELECT COUNT(*) n FROM records WHERE ms IS NULL').n,
